@@ -1,10 +1,10 @@
 import { type BytesLike, toArrayBuffer, toBytes, utf8Decode } from './bytes';
 import { call } from './errors';
 import { getBindings, type NativeBindings } from './native';
+import type * as Gen from './generated/react_native_mls';
 
 type NativeClient = ReturnType<NativeBindings['MlsClient']['create']>;
 type NativeGroup = ReturnType<NativeClient['createGroup']>;
-type NativeMember = ReturnType<NativeGroup['members']>[number];
 
 /** MLS cipher suites (RFC 9420, section 17.1) supported by react-native-mls. */
 export const CipherSuite = {
@@ -14,8 +14,6 @@ export const CipherSuite = {
   MLS_128_DHKEMP256_AES128GCM_SHA256_P256: 2,
   /** X25519, ChaCha20-Poly1305, SHA-256, Ed25519. */
   MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519: 3,
-  /** P-521, AES-256-GCM, SHA-512, ECDSA P-521. Only with AWS-LC (iOS, `cryptoProvider: 'aws-lc'`). */
-  MLS_256_DHKEMP521_AES256GCM_SHA512_P521: 5,
   /** P-384, AES-256-GCM, SHA-384, ECDSA P-384. */
   MLS_256_DHKEMP384_AES256GCM_SHA384_P384: 7,
 } as const;
@@ -25,29 +23,157 @@ export type CipherSuiteId = (typeof CipherSuite)[keyof typeof CipherSuite];
 export const DEFAULT_CIPHER_SUITE: CipherSuiteId =
   CipherSuite.MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
 
+/**
+ * An MLS extension. Use types in the private-use range 0xF000-0xFFFF for
+ * your own data, and list them in `CreateClientOptions.extensionTypes`.
+ */
+export interface Extension {
+  type: number;
+  data: Uint8Array;
+}
+
+/** Input form of {@link Extension}. */
+export interface ExtensionInput {
+  type: number;
+  data: BytesLike;
+}
+
+/** A member's credential. */
+export type Credential =
+  | { type: 'basic'; identity: Uint8Array }
+  /** DER certificates, leaf first. */
+  | { type: 'x509'; certificateChain: Uint8Array[] }
+  /** A credential type this library does not interpret. */
+  | { type: 'other'; credentialType: number; data: Uint8Array };
+
+/** Input form of {@link Credential} for `MlsClient.setCredential()`. */
+export type CredentialInput =
+  | { type: 'basic'; identity: BytesLike }
+  | { type: 'x509'; certificateChain: BytesLike[] };
+
+/** A member's identity, keys, credential and leaf extensions. */
+export interface MemberInfo {
+  /**
+   * The identifier of a basic credential, or for X.509 the leaf
+   * certificate's common name (UTF-8; the DER subject if it has none).
+   */
+  identity: Uint8Array;
+  signatureKey: Uint8Array;
+  credential: Credential;
+  /** The member's leaf node extensions. */
+  extensions: Extension[];
+}
+
+export interface Member extends MemberInfo {
+  /** Leaf index; stable while the member stays in the group. */
+  index: number;
+}
+
+/** The group that replaces a reinitialized one. */
+export interface ReinitInfo {
+  groupId: Uint8Array;
+  cipherSuite: number;
+  extensions: Extension[];
+}
+
+/** What a proposal does. */
+export type Proposal =
+  | { type: 'add'; member: MemberInfo }
+  /** The sender replaces its own leaf. */
+  | { type: 'update'; member: MemberInfo }
+  | { type: 'remove'; index: number }
+  | { type: 'externalPsk'; id: Uint8Array }
+  | { type: 'resumptionPsk'; groupId: Uint8Array; epoch: number }
+  | { type: 'reinit'; reinit: ReinitInfo }
+  /** Part of an external join. */
+  | { type: 'externalInit' }
+  /** Replaces all group context extensions. */
+  | { type: 'groupContextExtensions'; extensions: Extension[] }
+  | { type: 'custom'; proposalType: number; data: Uint8Array };
+
+/** Who sent a proposal. */
+export type ProposalSender =
+  | { type: 'member'; index: number }
+  /** A sender listed in the group's external senders extension. */
+  | { type: 'external'; index: number }
+  /** A client joining by external commit, or asking to be added. */
+  | { type: 'newMember' };
+
+/** A proposal about to be committed, for `approveProposal`. */
+export interface ProposalApproval {
+  groupId: Uint8Array;
+  /** The epoch the commit applies to. */
+  epoch: number;
+  /** True when this client creates the commit, false when it received it. */
+  outgoing: boolean;
+  /** Leaf index of the committer; absent for an external join. */
+  committerIndex?: number;
+  proposal: Proposal;
+  sender: ProposalSender;
+  /** True if the proposal was sent on its own before the commit. */
+  byReference: boolean;
+}
+
+/** A credential to check, for `validateCredential`. */
+export interface CredentialCheck {
+  credential: Credential;
+  /** See `MemberInfo.identity`. */
+  identity: Uint8Array;
+  signatureKey: Uint8Array;
+}
+
+/**
+ * App callbacks. They run synchronously during group operations and must
+ * not call this library. A callback that throws rejects what it was asked
+ * about (the operation fails with code `REJECTED`).
+ */
+export interface MlsCallbacks {
+  /**
+   * Accept or reject a proposal. When receiving a commit, rejecting any of
+   * its proposals rejects the commit (`processMessage` throws `REJECTED`).
+   * When creating a commit, rejected proposals received earlier are left
+   * out, and rejecting one of the commit's own proposals fails it. Every
+   * member must apply the same rules, or the group splits. Default: accept.
+   */
+  approveProposal?(approval: ProposalApproval): boolean;
+  /**
+   * Accept or reject a member's credential, after the library's own checks
+   * (for X.509: chains to a trust anchor, valid at the commit's time,
+   * certifies the member's key). Called for members being added or joining, and when a member
+   * changes its credential. Default: accept.
+   */
+  validateCredential?(check: CredentialCheck): boolean;
+}
+
 export interface CreateClientOptions {
   /** Defaults to MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519. */
   cipherSuite?: CipherSuiteId;
   /**
-   * Past epochs to keep so late messages can still be decrypted.
-   * Default 3.
+   * Past epochs to keep so late messages can still be decrypted and
+   * resumption PSKs can refer to them. Default 3.
    */
   maxEpochRetention?: number;
   /**
-   * Put the ratchet tree in Welcome messages (default true). When false,
-   * deliver `CommitBundle.ratchetTree` to new members yourself.
+   * Put the ratchet tree in Welcome and GroupInfo messages (default true).
+   * When false, deliver `ratchetTree` to new members yourself.
    */
   useRatchetTreeExtension?: boolean;
   /** Validity of generated key packages in seconds. Default 90 days. */
   keyPackageLifetimeSeconds?: number;
-}
-
-export interface Member {
-  /** Leaf index; stable while the member stays in the group. */
-  index: number;
-  /** Identity from the member's credential, as given to `MlsClient.create`. */
-  identity: Uint8Array;
-  signatureKey: Uint8Array;
+  /**
+   * Custom extension types this client supports. A custom type can only
+   * be used in the group context once every member supports it.
+   */
+  extensionTypes?: number[];
+  /** Custom proposal types this client supports. */
+  proposalTypes?: number[];
+  /**
+   * DER root certificates X.509 credentials must chain to. Without them,
+   * members with X.509 credentials are rejected.
+   */
+  x509TrustAnchors?: BytesLike[];
+  /** Not saved with the state: pass them again to `restore()`. */
+  callbacks?: MlsCallbacks;
 }
 
 /**
@@ -81,6 +207,8 @@ export interface ProposalResult extends WithGroupState {
 export interface MergeResult extends WithGroupState {
   /** The group's new epoch. */
   epoch: number;
+  /** Set when the commit reinitialized the group. */
+  reinit?: ReinitInfo;
 }
 
 /** A new group and its first state. */
@@ -94,6 +222,27 @@ export interface JoinResult extends GroupResult {
   clientState: Uint8Array;
 }
 
+/** A group joined by external commit. */
+export interface ExternalJoinResult extends JoinResult {
+  /** Send to the group's members. The join is already applied locally. */
+  commit: Uint8Array;
+}
+
+/** A group created from another (branch or reinit). */
+export interface NewGroupResult extends GroupResult {
+  /** Send to the other members of the new group. */
+  welcome?: Uint8Array;
+  /** Present when the ratchet tree extension is disabled. */
+  ratchetTree?: Uint8Array;
+}
+
+export interface KeyPackageResult {
+  /** Upload to your server; it is used once. */
+  keyPackage: Uint8Array;
+  /** The client's new state (it holds the private part). Save it first. */
+  clientState: Uint8Array;
+}
+
 export interface KeyPackagesResult {
   /** Upload to your server; each one is used once. */
   keyPackages: Uint8Array[];
@@ -102,6 +251,86 @@ export interface KeyPackagesResult {
    * `MlsClient.exportClientState()`. Save it before uploading.
    */
   clientState: Uint8Array;
+}
+
+export interface KeyPackageOptions {
+  keyPackageExtensions?: ExtensionInput[];
+  /** Your leaf's extensions in groups joined with this key package. */
+  leafNodeExtensions?: ExtensionInput[];
+}
+
+export interface GroupOptions {
+  groupContextExtensions?: ExtensionInput[];
+  leafNodeExtensions?: ExtensionInput[];
+}
+
+export interface ExternalJoinOptions {
+  /** Needed when the GroupInfo has no ratchet tree. */
+  ratchetTree?: BytesLike;
+  /**
+   * Replace this leaf while joining, e.g. this user's lost previous state.
+   * It must have the same identity.
+   */
+  removeIndex?: number;
+  authenticatedData?: BytesLike;
+  /** Ids of external PSKs to inject (see `MlsClient.addExternalPsk()`). */
+  externalPsks?: BytesLike[];
+}
+
+export interface ReinitOptions {
+  /** The new group's cipher suite. Default: the current one. */
+  cipherSuite?: number;
+  /** The new group's id. Default: random. */
+  groupId?: BytesLike;
+  /** The new group's context extensions. */
+  extensions?: ExtensionInput[];
+}
+
+/** Everything one commit can contain. */
+export interface CommitOptions {
+  /** Key packages of members to add. */
+  add?: BytesLike[];
+  /** Leaf indexes of members to remove. */
+  remove?: number[];
+  /** Ids of external PSKs to inject; every member needs them. */
+  externalPsks?: BytesLike[];
+  /** Earlier epochs whose resumption secret to inject. */
+  resumptionPskEpochs?: number[];
+  /** Replaces all group context extensions. */
+  groupContextExtensions?: ExtensionInput[];
+  /** Replaces your leaf's extensions. */
+  leafNodeExtensions?: ExtensionInput[];
+  customProposals?: { proposalType: number; data: BytesLike }[];
+  /** End this group in favor of a new one. */
+  reinit?: ReinitOptions;
+  /** Put the client's current credential (`setCredential()`) in your leaf. */
+  updateCredential?: boolean;
+  authenticatedData?: BytesLike;
+}
+
+/** Fields of an X.509 subject name. */
+export type SubjectField =
+  | 'commonName'
+  | 'surname'
+  | 'serialNumber'
+  | 'countryName'
+  | 'locality'
+  | 'state'
+  | 'streetAddress'
+  | 'organizationName'
+  | 'organizationalUnit'
+  | 'title'
+  | 'givenName'
+  | 'emailAddress'
+  | 'userId'
+  | 'domainComponent'
+  | 'initials'
+  | 'generationQualifier';
+
+export interface CertificateRequestOptions {
+  /** The subject, in order. */
+  subject: { type: SubjectField; value: string }[];
+  subjectAltNames?: { type: 'email' | 'uri' | 'dns' | 'ip'; value: string }[];
 }
 
 export type ProcessedMessage =
@@ -120,8 +349,19 @@ export type ProcessedMessage =
       epoch: number;
       /** True if this commit removed the local member. */
       removedSelf: boolean;
+      /** True for an external join: the committer is the new member. */
+      external: boolean;
+      /**
+       * Set when the commit reinitialized the group: from now on it can only
+       * be used to create or join the new group.
+       */
+      reinit?: ReinitInfo;
     }
-  | { type: 'proposal'; senderIndex?: number }
+  | {
+      type: 'proposal';
+      sender: ProposalSender;
+      proposal: Proposal;
+    }
   | { type: 'other' };
 
 /** A processed message and the group's new state. */
@@ -138,32 +378,134 @@ export function nativeVersion(): string {
   return getBindings().nativeVersion();
 }
 
-/** The crypto provider the native library was built with. */
-export type CryptoProvider = 'rustcrypto' | 'aws-lc';
+// --- Conversions between the generated bindings and the public types.
 
-/**
- * The crypto provider the native library was built with: `'aws-lc'` on iOS
- * when the app opts in with `cryptoProvider: 'aws-lc'`, otherwise
- * `'rustcrypto'`.
- */
-export function cryptoProvider(): CryptoProvider {
-  return getBindings().cryptoProvider() as CryptoProvider;
+function extension(e: Gen.Extension): Extension {
+  return { type: e.extensionType, data: toBytes(e.data) };
 }
 
-function member(m: NativeMember): Member {
+function extensions(list: Gen.Extension[]): Extension[] {
+  return list.map(extension);
+}
+
+function toExtensions(list: ExtensionInput[] | undefined): Gen.Extension[] {
+  return (list ?? []).map((e) => ({
+    extensionType: uint16('extension type', e.type),
+    data: toArrayBuffer(e.data),
+  }));
+}
+
+function credential(c: Gen.Credential): Credential {
+  const inner = c.inner as Record<string, unknown>;
+  switch (c.tag) {
+    case 'Basic':
+      return {
+        type: 'basic',
+        identity: toBytes(inner.identity as ArrayBuffer),
+      };
+    case 'X509':
+      return {
+        type: 'x509',
+        certificateChain: (inner.certificateChain as ArrayBuffer[]).map(
+          toBytes
+        ),
+      };
+    default:
+      return {
+        type: 'other',
+        credentialType: inner.credentialType as number,
+        data: toBytes(inner.data as ArrayBuffer),
+      };
+  }
+}
+
+function memberInfo(m: Gen.MemberInfo): MemberInfo {
+  return {
+    identity: toBytes(m.identity),
+    signatureKey: toBytes(m.signatureKey),
+    credential: credential(m.credential),
+    extensions: extensions(m.extensions),
+  };
+}
+
+function member(m: Gen.Member): Member {
   return {
     index: m.index,
     identity: toBytes(m.identity),
     signatureKey: toBytes(m.signatureKey),
+    credential: credential(m.credential),
+    extensions: extensions(m.extensions),
   };
 }
 
-function bundle(b: {
-  commit: ArrayBuffer;
-  welcome?: ArrayBuffer;
-  ratchetTree?: ArrayBuffer;
-  groupState: ArrayBuffer;
-}): CommitBundle {
+function reinitInfo(r: Gen.ReinitInfo): ReinitInfo {
+  return {
+    groupId: toBytes(r.groupId),
+    cipherSuite: r.cipherSuite,
+    extensions: extensions(r.extensions),
+  };
+}
+
+function proposal(p: Gen.Proposal): Proposal {
+  const inner = (p as { inner?: unknown }).inner as Record<string, unknown>;
+  switch (p.tag) {
+    case 'Add':
+      return {
+        type: 'add',
+        member: memberInfo(inner.member as Gen.MemberInfo),
+      };
+    case 'Update':
+      return {
+        type: 'update',
+        member: memberInfo(inner.member as Gen.MemberInfo),
+      };
+    case 'Remove':
+      return { type: 'remove', index: inner.index as number };
+    case 'ExternalPsk':
+      return { type: 'externalPsk', id: toBytes(inner.id as ArrayBuffer) };
+    case 'ResumptionPsk':
+      return {
+        type: 'resumptionPsk',
+        groupId: toBytes(inner.groupId as ArrayBuffer),
+        epoch: Number(inner.epoch as bigint),
+      };
+    case 'Reinit':
+      return {
+        type: 'reinit',
+        reinit: reinitInfo(inner.reinit as Gen.ReinitInfo),
+      };
+    case 'GroupContextExtensions':
+      return {
+        type: 'groupContextExtensions',
+        extensions: extensions(inner.extensions as Gen.Extension[]),
+      };
+    case 'Custom': {
+      const custom = inner.proposal as Gen.CustomProposal;
+      return {
+        type: 'custom',
+        proposalType: custom.proposalType,
+        data: toBytes(custom.data),
+      };
+    }
+    default:
+      return { type: 'externalInit' };
+  }
+}
+
+function proposalSender(s: Gen.ProposalSender): ProposalSender {
+  const inner = (s as { inner?: unknown }).inner as
+    { index?: number } | undefined;
+  switch (s.tag) {
+    case 'Member':
+      return { type: 'member', index: inner!.index! };
+    case 'External':
+      return { type: 'external', index: inner!.index! };
+    default:
+      return { type: 'newMember' };
+  }
+}
+
+function bundle(b: Gen.CommitBundle): CommitBundle {
   const out: CommitBundle = {
     commit: toBytes(b.commit),
     groupState: toBytes(b.groupState),
@@ -173,6 +515,13 @@ function bundle(b: {
   return out;
 }
 
+function proposalResult(out: Gen.ProposalOutput): ProposalResult {
+  return {
+    proposal: toBytes(out.proposal),
+    groupState: toBytes(out.groupState),
+  };
+}
+
 function positiveInteger(name: string, value: number): number {
   if (!Number.isInteger(value) || value < 0) {
     throw new RangeError(`${name} must be a non-negative integer`);
@@ -180,9 +529,78 @@ function positiveInteger(name: string, value: number): number {
   return value;
 }
 
+function uint16(name: string, value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffff) {
+    throw new RangeError(`${name} must be an integer from 0 to 65535`);
+  }
+  return value;
+}
+
+function optionalBuffer(value: BytesLike | undefined): ArrayBuffer | undefined {
+  return value === undefined ? undefined : toArrayBuffer(value);
+}
+
+const SUBJECT_TAGS: Record<SubjectField, string> = {
+  commonName: 'CommonName',
+  surname: 'Surname',
+  serialNumber: 'SerialNumber',
+  countryName: 'CountryName',
+  locality: 'Locality',
+  state: 'State',
+  streetAddress: 'StreetAddress',
+  organizationName: 'OrganizationName',
+  organizationalUnit: 'OrganizationalUnit',
+  title: 'Title',
+  givenName: 'GivenName',
+  emailAddress: 'EmailAddress',
+  userId: 'UserId',
+  domainComponent: 'DomainComponent',
+  initials: 'Initials',
+  generationQualifier: 'GenerationQualifier',
+};
+
+const SAN_TAGS = { email: 'Email', uri: 'Uri', dns: 'Dns', ip: 'Ip' } as const;
+
+type EnumFactory = Record<string, { new: (inner: object) => unknown }>;
+
+/** Wrap the app's callbacks for the native side. */
+function nativeCallbacks(
+  callbacks: MlsCallbacks | undefined
+): Gen.MlsCallbacks | undefined {
+  if (!callbacks) return undefined;
+  return {
+    approveProposal(a: Gen.ProposalApproval): boolean {
+      if (!callbacks.approveProposal) return true;
+      const approval: ProposalApproval = {
+        groupId: toBytes(a.groupId),
+        epoch: Number(a.epoch),
+        outgoing: a.outgoing,
+        proposal: proposal(a.proposal),
+        sender: proposalSender(a.sender),
+        byReference: a.byReference,
+      };
+      if (a.committerIndex !== undefined) {
+        approval.committerIndex = a.committerIndex;
+      }
+      return callbacks.approveProposal(approval) === true;
+    },
+    validateCredential(c: Gen.CredentialCheck): boolean {
+      if (!callbacks.validateCredential) return true;
+      return (
+        callbacks.validateCredential({
+          credential: credential(c.credential),
+          identity: toBytes(c.identity),
+          signatureKey: toBytes(c.signatureKey),
+        }) === true
+      );
+    },
+  };
+}
+
 /**
  * An MLS client: one identity on one device. It owns its signature key, its
- * unused key packages and the state of every group it belongs to.
+ * credential, its unused key packages, external pre-shared keys and the
+ * state of every group it belongs to.
  *
  * Every operation that changes state returns the new state: save it before
  * acting on the result, e.g. before sending a message you just encrypted.
@@ -209,31 +627,48 @@ export class MlsClient {
       'keyPackageLifetimeSeconds',
       options.keyPackageLifetimeSeconds ?? 90 * 24 * 60 * 60
     );
+    const settings: Gen.ClientOptions = {
+      maxEpochRetention: positiveInteger(
+        'maxEpochRetention',
+        options.maxEpochRetention ?? 3
+      ),
+      useRatchetTreeExtension: options.useRatchetTreeExtension ?? true,
+      keyPackageLifetimeSeconds: BigInt(lifetime),
+      extensionTypes: (options.extensionTypes ?? []).map((t) =>
+        uint16('extension type', t)
+      ),
+      proposalTypes: (options.proposalTypes ?? []).map((t) =>
+        uint16('proposal type', t)
+      ),
+      x509TrustAnchors: (options.x509TrustAnchors ?? []).map(toArrayBuffer),
+    };
+    const id = toArrayBuffer(identity);
+    const suite = options.cipherSuite ?? DEFAULT_CIPHER_SUITE;
+    const callbacks = nativeCallbacks(options.callbacks);
     const inner = call(native, () =>
-      native.MlsClient.create(
-        toArrayBuffer(identity),
-        options.cipherSuite ?? DEFAULT_CIPHER_SUITE,
-        {
-          maxEpochRetention: positiveInteger(
-            'maxEpochRetention',
-            options.maxEpochRetention ?? 3
-          ),
-          useRatchetTreeExtension: options.useRatchetTreeExtension ?? true,
-          keyPackageLifetimeSeconds: BigInt(lifetime),
-        }
-      )
+      callbacks
+        ? native.MlsClient.createWithCallbacks(id, suite, settings, callbacks)
+        : native.MlsClient.create(id, suite, settings)
     );
     return new MlsClient(native, inner);
   }
 
   /**
    * Restore a client saved with `exportState()` (with its groups) or
-   * `exportClientState()` (then add groups with `importGroup()`).
+   * `exportClientState()` (then add groups with `importGroup()`). Pass the
+   * callbacks again: they are not saved.
    */
-  static restore(state: BytesLike): MlsClient {
+  static restore(
+    state: BytesLike,
+    options: { callbacks?: MlsCallbacks } = {}
+  ): MlsClient {
     const native = getBindings();
+    const bytes = toArrayBuffer(state);
+    const callbacks = nativeCallbacks(options.callbacks);
     const inner = call(native, () =>
-      native.MlsClient.restore(toArrayBuffer(state))
+      callbacks
+        ? native.MlsClient.restoreWithCallbacks(bytes, callbacks)
+        : native.MlsClient.restore(bytes)
     );
     return new MlsClient(native, inner);
   }
@@ -248,9 +683,10 @@ export class MlsClient {
   }
 
   /**
-   * The client without its groups: signature key, settings and unused key
-   * packages. For saving each group separately; `generateKeyPackage(s)`
-   * and `joinGroup` return it as `clientState`.
+   * The client without its groups: signature key, credential, settings,
+   * unused key packages and external PSKs. For saving each group
+   * separately; key package operations and `joinGroup` return it as
+   * `clientState`.
    */
   exportClientState(): Uint8Array {
     return toBytes(call(this.native, () => this.inner.exportClientState()));
@@ -259,7 +695,7 @@ export class MlsClient {
   /**
    * Add a group saved from its `groupState` (or `MlsGroup.exportState()`).
    * Throws `INVALID_STATE` if it belongs to another client or is already
-   * loaded: import saved groups once, right after `restore()`.
+   * loaded.
    */
   importGroup(groupState: BytesLike): MlsGroup {
     return new MlsGroup(
@@ -280,24 +716,111 @@ export class MlsClient {
     return this.inner.cipherSuite();
   }
 
+  /** The credential used for new key packages and groups. */
+  get credential(): Credential {
+    return credential(this.inner.credential());
+  }
+
+  /**
+   * Use another credential for new key packages and groups. An X.509 chain
+   * (DER, leaf first) must certify `signaturePublicKey` (get one with
+   * `createCertificateRequest()`), and chain to a trust anchor when some are
+   * configured. Existing groups keep the old credential until a commit with
+   * `updateCredential: true`. Save `exportClientState()` afterwards.
+   */
+  setCredential(input: CredentialInput): void {
+    const Credential = this.native.Credential;
+    const value =
+      input.type === 'x509'
+        ? Credential.X509.new({
+            certificateChain: input.certificateChain.map(toArrayBuffer),
+          })
+        : Credential.Basic.new({ identity: toArrayBuffer(input.identity) });
+    call(this.native, () => this.inner.setCredential(value));
+  }
+
+  /**
+   * Replace the DER root certificates X.509 credentials must chain to.
+   * Groups loaded afterwards use them. Save `exportClientState()` afterwards.
+   */
+  setX509TrustAnchors(trustAnchors: BytesLike[]): void {
+    const anchors = trustAnchors.map(toArrayBuffer);
+    call(this.native, () => this.inner.setX509TrustAnchors(anchors));
+  }
+
+  /**
+   * A PKCS #10 certificate signing request (DER) for this client's signature
+   * key, signed with it; the private key never leaves the native library.
+   * Have your CA issue a certificate from it, then call `setCredential()`.
+   */
+  createCertificateRequest(options: CertificateRequestOptions): Uint8Array {
+    const subject = options.subject.map((c) => {
+      const tag = SUBJECT_TAGS[c.type];
+      if (!tag) throw new RangeError(`unknown subject field ${c.type}`);
+      return (this.native.SubjectComponent as unknown as EnumFactory)[tag]!.new(
+        { value: c.value }
+      ) as Gen.SubjectComponent;
+    });
+    const names = (options.subjectAltNames ?? []).map((n) => {
+      const tag = SAN_TAGS[n.type];
+      if (!tag) throw new RangeError(`unknown subject alt name type ${n.type}`);
+      return (this.native.SubjectAltName as unknown as EnumFactory)[tag]!.new({
+        value: n.value,
+      }) as Gen.SubjectAltName;
+    });
+    return toBytes(
+      call(this.native, () =>
+        this.inner.createCertificateRequest(subject, names)
+      )
+    );
+  }
+
+  /**
+   * Store an external pre-shared key (e.g. a secret users exchanged in
+   * person). Commits and Welcomes that inject it can only be processed by
+   * members who have it. Save `exportClientState()` afterwards.
+   */
+  addExternalPsk(id: BytesLike, secret: BytesLike): void {
+    call(this.native, () =>
+      this.inner.addExternalPsk(toArrayBuffer(id), toArrayBuffer(secret))
+    );
+  }
+
+  /** Forget an external pre-shared key. Returns false if unknown. */
+  removeExternalPsk(id: BytesLike): boolean {
+    return this.inner.removeExternalPsk(toArrayBuffer(id));
+  }
+
+  externalPskIds(): Uint8Array[] {
+    return this.inner.externalPskIds().map(toBytes);
+  }
+
   /**
    * Create a key package. Upload it to your server so other clients can
    * add this client to groups. Use each key package once.
    */
-  generateKeyPackage(): { keyPackage: Uint8Array; clientState: Uint8Array } {
-    const out = call(this.native, () => this.inner.generateKeyPackage());
+  generateKeyPackage(options: KeyPackageOptions = {}): KeyPackageResult {
+    const out = call(this.native, () =>
+      this.inner.generateKeyPackage({
+        keyPackageExtensions: toExtensions(options.keyPackageExtensions),
+        leafNodeExtensions: toExtensions(options.leafNodeExtensions),
+      })
+    );
     return {
       keyPackage: toBytes(out.keyPackage),
       clientState: toBytes(out.clientState),
     };
   }
 
-  generateKeyPackages(count: number): KeyPackagesResult {
+  generateKeyPackages(
+    count: number,
+    options: KeyPackageOptions = {}
+  ): KeyPackagesResult {
     positiveInteger('count', count);
     const keyPackages: Uint8Array[] = [];
     let clientState = this.exportClientState();
     for (let i = 0; i < count; i++) {
-      const out = this.generateKeyPackage();
+      const out = this.generateKeyPackage(options);
       keyPackages.push(out.keyPackage);
       clientState = out.clientState;
     }
@@ -310,11 +833,16 @@ export class MlsClient {
   }
 
   /** Create a group with this client as the only member. */
-  createGroup(groupId?: BytesLike): GroupResult {
-    const id = groupId === undefined ? undefined : toArrayBuffer(groupId);
+  createGroup(groupId?: BytesLike, options: GroupOptions = {}): GroupResult {
+    const id = optionalBuffer(groupId);
     const group = new MlsGroup(
       this.native,
-      call(this.native, () => this.inner.createGroup(id))
+      call(this.native, () =>
+        this.inner.createGroup(id, {
+          groupContextExtensions: toExtensions(options.groupContextExtensions),
+          leafNodeExtensions: toExtensions(options.leafNodeExtensions),
+        })
+      )
     );
     return { group, groupState: group.exportState() };
   }
@@ -324,10 +852,7 @@ export class MlsClient {
     welcome: BytesLike,
     options: { ratchetTree?: BytesLike } = {}
   ): JoinResult {
-    const tree =
-      options.ratchetTree === undefined
-        ? undefined
-        : toArrayBuffer(options.ratchetTree);
+    const tree = optionalBuffer(options.ratchetTree);
     const group = new MlsGroup(
       this.native,
       call(this.native, () =>
@@ -336,6 +861,41 @@ export class MlsClient {
     );
     return {
       group,
+      groupState: group.exportState(),
+      clientState: this.exportClientState(),
+    };
+  }
+
+  /**
+   * Join a group without being added, from a GroupInfo a member exported
+   * with `MlsGroup.groupInfo()`. The join is applied at once: send `commit`
+   * to the group (your delivery service should accept only one commit per
+   * epoch). Use it for a new device, or to rejoin after losing state (with
+   * `removeIndex` set to your old leaf).
+   */
+  joinGroupExternal(
+    groupInfo: BytesLike,
+    options: ExternalJoinOptions = {}
+  ): ExternalJoinResult {
+    const opts: Gen.ExternalJoinOptions = {
+      externalPsks: (options.externalPsks ?? []).map(toArrayBuffer),
+    };
+    if (options.ratchetTree !== undefined) {
+      opts.ratchetTree = toArrayBuffer(options.ratchetTree);
+    }
+    if (options.removeIndex !== undefined) {
+      opts.removeIndex = positiveInteger('removeIndex', options.removeIndex);
+    }
+    if (options.authenticatedData !== undefined) {
+      opts.authenticatedData = toArrayBuffer(options.authenticatedData);
+    }
+    const out = call(this.native, () =>
+      this.inner.joinGroupExternal(toArrayBuffer(groupInfo), opts)
+    );
+    const group = new MlsGroup(this.native, out.group as NativeGroup);
+    return {
+      group,
+      commit: toBytes(out.commit),
       groupState: group.exportState(),
       clientState: this.exportClientState(),
     };
@@ -373,9 +933,9 @@ export class MlsClient {
 /**
  * A group the client is a member of.
  *
- * Commits you create (`addMembers`, `removeMembers`, `update`) are pending
- * until you call `mergePendingCommit()`, which you should do once your
- * delivery service has accepted the commit. If it rejected it (another
+ * Commits you create (`commit`, `addMembers`, `removeMembers`, `update`) are
+ * pending until you call `mergePendingCommit()`, which you should do once
+ * your delivery service has accepted the commit. If it rejected it (another
  * member's commit won), call `clearPendingCommit()` and process the winning
  * commit instead.
  */
@@ -404,6 +964,10 @@ export class MlsGroup {
     return Number(this.inner.epoch());
   }
 
+  get cipherSuite(): number {
+    return this.inner.cipherSuite();
+  }
+
   /** The local member's leaf index. */
   get ownIndex(): number {
     return this.inner.ownIndex();
@@ -411,6 +975,21 @@ export class MlsGroup {
 
   members(): Member[] {
     return this.inner.members().map(member);
+  }
+
+  /** The group context extensions all members agreed on. */
+  groupContextExtensions(): Extension[] {
+    return extensions(this.inner.groupContextExtensions());
+  }
+
+  /**
+   * The group replacing this one, once a reinit was committed. The group can
+   * then only be used for `reinitKeyPackage`, `reinitCommit` and
+   * `joinReinit`.
+   */
+  pendingReinit(): ReinitInfo | undefined {
+    const r = this.inner.pendingReinit();
+    return r === undefined ? undefined : reinitInfo(r);
   }
 
   /**
@@ -421,10 +1000,7 @@ export class MlsGroup {
     plaintext: BytesLike,
     options: { authenticatedData?: BytesLike } = {}
   ): EncryptResult {
-    const aad =
-      options.authenticatedData === undefined
-        ? undefined
-        : toArrayBuffer(options.authenticatedData);
+    const aad = optionalBuffer(options.authenticatedData);
     const out = call(this.native, () =>
       this.inner.encrypt(toArrayBuffer(plaintext), aad)
     );
@@ -439,10 +1015,23 @@ export class MlsGroup {
    * message, apply another member's commit, or store a proposal. Save
    * `groupState` together with what you keep from the message (e.g. the
    * decrypted text): the message keys are gone once the new state is used.
+   *
+   * `timeSent`, ideally when your server received the message, is the time
+   * the certificates and key packages in a commit must be valid at. Without
+   * it they are not checked for expiry on receipt: the committer checked
+   * them, and a member processing a commit late must not reject what the
+   * others accepted.
    */
-  processMessage(message: BytesLike): ProcessResult {
+  processMessage(
+    message: BytesLike,
+    options: { timeSent?: Date } = {}
+  ): ProcessResult {
+    const time =
+      options.timeSent === undefined
+        ? undefined
+        : BigInt(Math.max(0, Math.floor(options.timeSent.getTime() / 1000)));
     const out = call(this.native, () =>
-      this.inner.processMessage(toArrayBuffer(message))
+      this.inner.processMessage(toArrayBuffer(message), time)
     );
     return {
       ...this.processed(out.message),
@@ -450,48 +1039,94 @@ export class MlsGroup {
     };
   }
 
-  private processed(
-    result: ReturnType<NativeGroup['processMessage']>['message']
-  ): ProcessedMessage {
-    const Tags = this.native.ProcessedMessage_Tags;
+  private processed(result: Gen.ProcessedMessage): ProcessedMessage {
+    const inner = (result as { inner?: unknown }).inner as Record<
+      string,
+      unknown
+    >;
     switch (result.tag) {
-      case Tags.Application: {
-        const inner = result.inner as {
-          sender: NativeMember;
-          data: ArrayBuffer;
-          authenticatedData: ArrayBuffer;
-        };
-        const data = toBytes(inner.data);
+      case 'Application': {
+        const data = toBytes(inner.data as ArrayBuffer);
         return {
           type: 'application',
-          sender: member(inner.sender),
+          sender: member(inner.sender as Gen.Member),
           data,
-          authenticatedData: toBytes(inner.authenticatedData),
+          authenticatedData: toBytes(inner.authenticatedData as ArrayBuffer),
           text: () => utf8Decode(data),
         };
       }
-      case Tags.Commit: {
-        const inner = result.inner as {
-          committerIndex: number;
-          epoch: bigint;
-          removedSelf: boolean;
-        };
-        return {
+      case 'Commit': {
+        const out: ProcessedMessage = {
           type: 'commit',
-          committerIndex: inner.committerIndex,
-          epoch: Number(inner.epoch),
-          removedSelf: inner.removedSelf,
+          committerIndex: inner.committerIndex as number,
+          epoch: Number(inner.epoch as bigint),
+          removedSelf: inner.removedSelf as boolean,
+          external: inner.external as boolean,
         };
+        if (inner.reinit !== undefined) {
+          out.reinit = reinitInfo(inner.reinit as Gen.ReinitInfo);
+        }
+        return out;
       }
-      case Tags.Proposal: {
-        const inner = result.inner as { senderIndex?: number };
-        return inner.senderIndex === undefined
-          ? { type: 'proposal' }
-          : { type: 'proposal', senderIndex: inner.senderIndex };
-      }
+      case 'Proposal':
+        return {
+          type: 'proposal',
+          sender: proposalSender(inner.sender as Gen.ProposalSender),
+          proposal: proposal(inner.proposal as Gen.Proposal),
+        };
       default:
         return { type: 'other' };
     }
+  }
+
+  /**
+   * Create a commit with everything in `options`, plus the proposals
+   * received since the last commit. Send `commit` to the group and
+   * `welcome` to added members; merge it as described on the class.
+   */
+  commit(options: CommitOptions = {}): CommitBundle {
+    const params: Gen.CommitParams = {
+      add: (options.add ?? []).map(toArrayBuffer),
+      remove: (options.remove ?? []).map((i) => positiveInteger('index', i)),
+      externalPsks: (options.externalPsks ?? []).map(toArrayBuffer),
+      resumptionPskEpochs: (options.resumptionPskEpochs ?? []).map((e) =>
+        BigInt(positiveInteger('epoch', e))
+      ),
+      customProposals: (options.customProposals ?? []).map((p) => ({
+        proposalType: uint16('proposal type', p.proposalType),
+        data: toArrayBuffer(p.data),
+      })),
+      updateCredential: options.updateCredential ?? false,
+    };
+    if (options.groupContextExtensions !== undefined) {
+      params.groupContextExtensions = toExtensions(
+        options.groupContextExtensions
+      );
+    }
+    if (options.leafNodeExtensions !== undefined) {
+      params.leafNodeExtensions = toExtensions(options.leafNodeExtensions);
+    }
+    if (options.reinit !== undefined) {
+      params.reinit = this.reinitParams(options.reinit);
+    }
+    if (options.authenticatedData !== undefined) {
+      params.authenticatedData = toArrayBuffer(options.authenticatedData);
+    }
+    return bundle(call(this.native, () => this.inner.commitWith(params)));
+  }
+
+  private reinitParams(options: ReinitOptions): Gen.ReinitParams {
+    const params: Gen.ReinitParams = {
+      cipherSuite: uint16(
+        'cipherSuite',
+        options.cipherSuite ?? this.cipherSuite
+      ),
+      extensions: toExtensions(options.extensions),
+    };
+    if (options.groupId !== undefined) {
+      params.groupId = toArrayBuffer(options.groupId);
+    }
+    return params;
   }
 
   /** Add members from their key packages. */
@@ -506,7 +1141,7 @@ export class MlsGroup {
     return bundle(call(this.native, () => this.inner.removeMembers(indexes)));
   }
 
-  /** Remove the members whose credential identity matches. */
+  /** Remove the members whose identity matches. */
   removeMembersByIdentity(identities: BytesLike[]): CommitBundle {
     const wanted = identities.map((i) => toBytes(toArrayBuffer(i)));
     const indexes = this.members()
@@ -525,11 +1160,74 @@ export class MlsGroup {
 
   /** Ask to leave. Send the proposal to the group; another member commits it. */
   proposeLeave(): ProposalResult {
-    const out = call(this.native, () => this.inner.proposeLeave());
-    return {
-      proposal: toBytes(out.proposal),
-      groupState: toBytes(out.groupState),
+    return proposalResult(call(this.native, () => this.inner.proposeLeave()));
+  }
+
+  /** Propose adding a member. Any member can then commit it. */
+  proposeAdd(keyPackage: BytesLike): ProposalResult {
+    const kp = toArrayBuffer(keyPackage);
+    return proposalResult(call(this.native, () => this.inner.proposeAdd(kp)));
+  }
+
+  /** Propose removing a member by leaf index. */
+  proposeRemove(index: number): ProposalResult {
+    positiveInteger('index', index);
+    return proposalResult(
+      call(this.native, () => this.inner.proposeRemove(index))
+    );
+  }
+
+  /** Propose refreshing your own keys. */
+  proposeUpdate(): ProposalResult {
+    return proposalResult(call(this.native, () => this.inner.proposeUpdate()));
+  }
+
+  /** Propose injecting an external PSK; every member needs it. */
+  proposeExternalPsk(id: BytesLike): ProposalResult {
+    const psk = toArrayBuffer(id);
+    return proposalResult(
+      call(this.native, () => this.inner.proposeExternalPsk(psk))
+    );
+  }
+
+  /**
+   * Propose injecting an earlier epoch's resumption secret, which every
+   * member must still hold (see `maxEpochRetention`).
+   */
+  proposeResumptionPsk(epoch: number): ProposalResult {
+    const e = BigInt(positiveInteger('epoch', epoch));
+    return proposalResult(
+      call(this.native, () => this.inner.proposeResumptionPsk(e))
+    );
+  }
+
+  /** Propose replacing all group context extensions. */
+  proposeGroupContextExtensions(
+    extensionList: ExtensionInput[]
+  ): ProposalResult {
+    const exts = toExtensions(extensionList);
+    return proposalResult(
+      call(this.native, () => this.inner.proposeGroupContextExtensions(exts))
+    );
+  }
+
+  /** Propose a custom proposal; every member must support its type. */
+  proposeCustom(proposalType: number, data: BytesLike): ProposalResult {
+    const custom = {
+      proposalType: uint16('proposal type', proposalType),
+      data: toArrayBuffer(data),
     };
+    return proposalResult(
+      call(this.native, () => this.inner.proposeCustom(custom))
+    );
+  }
+
+  /** Propose replacing this group with a new one (e.g. a new cipher suite). */
+  proposeReinit(options: ReinitOptions = {}): ProposalResult {
+    const params = this.reinitParams(options);
+    return proposalResult(
+      call(this.native, () => this.inner.proposeReinit(params))
+    );
   }
 
   get hasPendingCommit(): boolean {
@@ -539,7 +1237,12 @@ export class MlsGroup {
   /** Apply your own pending commit, moving the group to the next epoch. */
   mergePendingCommit(): MergeResult {
     const out = call(this.native, () => this.inner.mergePendingCommit());
-    return { epoch: Number(out.epoch), groupState: toBytes(out.groupState) };
+    const result: MergeResult = {
+      epoch: Number(out.epoch),
+      groupState: toBytes(out.groupState),
+    };
+    if (out.reinit !== undefined) result.reinit = reinitInfo(out.reinit);
+    return result;
   }
 
   /** Throw away your own pending commit. */
@@ -549,6 +1252,91 @@ export class MlsGroup {
         call(this.native, () => this.inner.clearPendingCommit())
       ),
     };
+  }
+
+  /**
+   * A GroupInfo for the current epoch. With `allowExternalCommit` (the
+   * default), whoever receives it can join with
+   * `MlsClient.joinGroupExternal()`: only give it to clients that may join.
+   */
+  groupInfo(options: { allowExternalCommit?: boolean } = {}): Uint8Array {
+    const allow = options.allowExternalCommit ?? true;
+    return toBytes(call(this.native, () => this.inner.groupInfo(allow)));
+  }
+
+  /**
+   * Create a new group with some of this group's members, linked to it by
+   * a resumption secret. `keyPackages` are fresh key packages of the other
+   * members to include; send them `welcome`. They join with `joinBranch()`.
+   */
+  branch(
+    keyPackages: BytesLike[],
+    options: { groupId?: BytesLike } = {}
+  ): NewGroupResult {
+    const kps = keyPackages.map(toArrayBuffer);
+    const id = optionalBuffer(options.groupId);
+    return this.newGroup(call(this.native, () => this.inner.branch(kps, id)));
+  }
+
+  /** Join a group branched from this one. */
+  joinBranch(
+    welcome: BytesLike,
+    options: { ratchetTree?: BytesLike } = {}
+  ): GroupResult {
+    const tree = optionalBuffer(options.ratchetTree);
+    return this.wrap(
+      call(this.native, () =>
+        this.inner.joinBranch(toArrayBuffer(welcome), tree)
+      )
+    );
+  }
+
+  /**
+   * After a reinit: a key package for the new group. Send it to the member
+   * who creates the new group with `reinitCommit()`.
+   */
+  reinitKeyPackage(): KeyPackageResult {
+    const out = call(this.native, () => this.inner.reinitKeyPackage());
+    return {
+      keyPackage: toBytes(out.keyPackage),
+      clientState: toBytes(out.clientState),
+    };
+  }
+
+  /**
+   * After a reinit: create the new group from every other member's
+   * `reinitKeyPackage()`. Send them `welcome`; they call `joinReinit()`.
+   */
+  reinitCommit(keyPackages: BytesLike[]): NewGroupResult {
+    const kps = keyPackages.map(toArrayBuffer);
+    return this.newGroup(call(this.native, () => this.inner.reinitCommit(kps)));
+  }
+
+  /** After a reinit: join the new group. */
+  joinReinit(
+    welcome: BytesLike,
+    options: { ratchetTree?: BytesLike } = {}
+  ): GroupResult {
+    const tree = optionalBuffer(options.ratchetTree);
+    return this.wrap(
+      call(this.native, () =>
+        this.inner.joinReinit(toArrayBuffer(welcome), tree)
+      )
+    );
+  }
+
+  private wrap(inner: NativeGroup): GroupResult {
+    const group = new MlsGroup(this.native, inner);
+    return { group, groupState: group.exportState() };
+  }
+
+  private newGroup(out: Gen.NewGroupOutput): NewGroupResult {
+    const result: NewGroupResult = this.wrap(out.group as NativeGroup);
+    if (out.welcome !== undefined) result.welcome = toBytes(out.welcome);
+    if (out.ratchetTree !== undefined) {
+      result.ratchetTree = toBytes(out.ratchetTree);
+    }
+    return result;
   }
 
   /**

@@ -166,6 +166,14 @@ interface NativeModuleInterface {
     uniffi_out_err: UniffiRustCallStatus
   ): void;
   ubrn_ffi_react_native_mls_rust_future_free_void(handle: bigint): void;
+  ubrn_uniffi_react_native_mls_fn_clone_mlscallbacks(
+    ptr: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): bigint;
+  ubrn_uniffi_react_native_mls_fn_free_mlscallbacks(
+    ptr: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): void;
   ubrn_uniffi_react_native_mls_fn_clone_mlsclient(
     ptr: bigint,
     uniffi_out_err: UniffiRustCallStatus
@@ -182,34 +190,73 @@ interface NativeModuleInterface {
     ptr: bigint,
     uniffi_out_err: UniffiRustCallStatus
   ): void;
-  ubrn_uniffi_react_native_mls_fn_func_crypto_provider(
-    uniffi_out_err: UniffiRustCallStatus
-  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_init_callback_vtable_mlscallbacks(
+    vtable: UniffiVTableCallbackInterfaceReactNativeMlsMlsCallbacks
+  ): void;
   ubrn_uniffi_react_native_mls_fn_func_native_version(
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_func_supported_cipher_suites(
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlscallbacks_approve_proposal(
+    uniffiSelf: bigint,
+    approval: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): number;
+  ubrn_uniffi_react_native_mls_fn_method_mlscallbacks_validate_credential(
+    uniffiSelf: bigint,
+    check: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): number;
   ubrn_uniffi_react_native_mls_fn_constructor_mlsclient_create(
     identity: Uint8Array,
     cipherSuite: number,
     options: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): bigint;
+  ubrn_uniffi_react_native_mls_fn_constructor_mlsclient_create_with_callbacks(
+    identity: Uint8Array,
+    cipherSuite: number,
+    options: Uint8Array,
+    callbacks: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): bigint;
   ubrn_uniffi_react_native_mls_fn_constructor_mlsclient_restore(
     state: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): bigint;
+  ubrn_uniffi_react_native_mls_fn_constructor_mlsclient_restore_with_callbacks(
+    state: Uint8Array,
+    callbacks: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): bigint;
+  ubrn_uniffi_react_native_mls_fn_method_mlsclient_add_external_psk(
+    uniffiSelf: bigint,
+    id: Uint8Array,
+    secret: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): void;
   ubrn_uniffi_react_native_mls_fn_method_mlsclient_cipher_suite(
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
   ): number;
+  ubrn_uniffi_react_native_mls_fn_method_mlsclient_create_certificate_request(
+    uniffiSelf: bigint,
+    subject: Uint8Array,
+    subjectAltNames: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsclient_create_group(
     uniffiSelf: bigint,
     groupId: Uint8Array,
+    options: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): bigint;
+  ubrn_uniffi_react_native_mls_fn_method_mlsclient_credential(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsclient_delete_group(
     uniffiSelf: bigint,
     groupId: Uint8Array,
@@ -223,8 +270,13 @@ interface NativeModuleInterface {
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsclient_external_psk_ids(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsclient_generate_key_package(
     uniffiSelf: bigint,
+    options: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsclient_group_ids(
@@ -246,6 +298,12 @@ interface NativeModuleInterface {
     ratchetTree: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): bigint;
+  ubrn_uniffi_react_native_mls_fn_method_mlsclient_join_group_external(
+    uniffiSelf: bigint,
+    groupInfo: Uint8Array,
+    options: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsclient_key_package_count(
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
@@ -255,6 +313,21 @@ interface NativeModuleInterface {
     groupId: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): bigint;
+  ubrn_uniffi_react_native_mls_fn_method_mlsclient_remove_external_psk(
+    uniffiSelf: bigint,
+    id: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): number;
+  ubrn_uniffi_react_native_mls_fn_method_mlsclient_set_credential(
+    uniffiSelf: bigint,
+    credential: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): void;
+  ubrn_uniffi_react_native_mls_fn_method_mlsclient_set_x509_trust_anchors(
+    uniffiSelf: bigint,
+    trustAnchors: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): void;
   ubrn_uniffi_react_native_mls_fn_method_mlsclient_signature_public_key(
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
@@ -264,12 +337,27 @@ interface NativeModuleInterface {
     keyPackages: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_branch(
+    uniffiSelf: bigint,
+    keyPackages: Uint8Array,
+    groupId: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_cipher_suite(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): number;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_clear_pending_commit(
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_commit(
     uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_commit_with(
+    uniffiSelf: bigint,
+    params: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_encrypt(
@@ -301,14 +389,35 @@ interface NativeModuleInterface {
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_group_context_extensions(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_group_id(
     uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_group_info(
+    uniffiSelf: bigint,
+    allowExternalCommit: number,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_has_pending_commit(
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
   ): number;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_join_branch(
+    uniffiSelf: bigint,
+    welcome: Uint8Array,
+    ratchetTree: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): bigint;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_join_reinit(
+    uniffiSelf: bigint,
+    welcome: Uint8Array,
+    ratchetTree: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): bigint;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_members(
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
@@ -321,12 +430,65 @@ interface NativeModuleInterface {
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
   ): number;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_pending_reinit(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_process_message(
     uniffiSelf: bigint,
     message: Uint8Array,
+    timeSent: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_add(
+    uniffiSelf: bigint,
+    keyPackage: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_custom(
+    uniffiSelf: bigint,
+    proposal: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_external_psk(
+    uniffiSelf: bigint,
+    id: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_group_context_extensions(
+    uniffiSelf: bigint,
+    extensions: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_leave(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_reinit(
+    uniffiSelf: bigint,
+    params: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_remove(
+    uniffiSelf: bigint,
+    index: number,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_resumption_psk(
+    uniffiSelf: bigint,
+    epoch: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_update(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_reinit_commit(
+    uniffiSelf: bigint,
+    keyPackages: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsgroup_reinit_key_package(
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
@@ -336,42 +498,75 @@ interface NativeModuleInterface {
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
   ubrn_ffi_react_native_mls_uniffi_contract_version(): number;
-  ubrn_uniffi_react_native_mls_checksum_func_crypto_provider(): number;
   ubrn_uniffi_react_native_mls_checksum_func_native_version(): number;
   ubrn_uniffi_react_native_mls_checksum_func_supported_cipher_suites(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlscallbacks_approve_proposal(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlscallbacks_validate_credential(): number;
   ubrn_uniffi_react_native_mls_checksum_constructor_mlsclient_create(): number;
+  ubrn_uniffi_react_native_mls_checksum_constructor_mlsclient_create_with_callbacks(): number;
   ubrn_uniffi_react_native_mls_checksum_constructor_mlsclient_restore(): number;
+  ubrn_uniffi_react_native_mls_checksum_constructor_mlsclient_restore_with_callbacks(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsclient_add_external_psk(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_cipher_suite(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsclient_create_certificate_request(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_create_group(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsclient_credential(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_delete_group(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_export_client_state(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_export_state(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsclient_external_psk_ids(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_generate_key_package(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_group_ids(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_identity(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_import_group(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_join_group(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsclient_join_group_external(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_key_package_count(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_load_group(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsclient_remove_external_psk(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsclient_set_credential(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsclient_set_x509_trust_anchors(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_signature_public_key(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_add_members(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_branch(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_cipher_suite(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_clear_pending_commit(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_commit(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_commit_with(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_encrypt(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_epoch(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_epoch_authenticator(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_export_ratchet_tree(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_export_secret(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_export_state(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_group_context_extensions(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_group_id(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_group_info(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_has_pending_commit(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_join_branch(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_join_reinit(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_members(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_merge_pending_commit(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_own_index(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_pending_reinit(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_process_message(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_add(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_custom(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_external_psk(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_group_context_extensions(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_leave(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_reinit(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_remove(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_resumption_psk(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_update(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_reinit_commit(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_reinit_key_package(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_remove_members(): number;
   ubrn_uniffi_internal_fn_method_mlsgroup_ffi__bless_pointer(
+    pointer: bigint,
+    uniffi_out_err: UniffiRustCallStatus
+  ): UniffiGcObject;
+  ubrn_uniffi_internal_fn_method_mlscallbacks_ffi__bless_pointer(
     pointer: bigint,
     uniffi_out_err: UniffiRustCallStatus
   ): UniffiGcObject;
@@ -400,6 +595,26 @@ export type UniffiForeignFutureDroppedCallback = (handle: bigint) => void;
 export type UniffiForeignFutureDroppedCallbackStruct = {
   handle: bigint;
   free: UniffiForeignFutureDroppedCallback;
+};
+type UniffiCallbackInterfaceReactNativeMlsMlsCallbacksMethod0 = (
+  uniffiHandle: bigint,
+  approval: Uint8Array
+) => number;
+type UniffiCallbackInterfaceReactNativeMlsMlsCallbacksMethod1 = (
+  uniffiHandle: bigint,
+  check: Uint8Array
+) => number;
+type UniffiCallbackInterfaceCloneReactNativeMlsMlsCallbacks = (
+  handle: bigint
+) => UniffiResult<void>;
+type UniffiCallbackInterfaceFreeReactNativeMlsMlsCallbacks = (
+  handle: bigint
+) => void;
+export type UniffiVTableCallbackInterfaceReactNativeMlsMlsCallbacks = {
+  uniffi_free: UniffiCallbackInterfaceFreeReactNativeMlsMlsCallbacks;
+  uniffi_clone: UniffiCallbackInterfaceCloneReactNativeMlsMlsCallbacks;
+  approve_proposal: UniffiCallbackInterfaceReactNativeMlsMlsCallbacksMethod0;
+  validate_credential: UniffiCallbackInterfaceReactNativeMlsMlsCallbacksMethod1;
 };
 
 // UniffiRustFutureContinuationCallback is generated as part of the component interface's

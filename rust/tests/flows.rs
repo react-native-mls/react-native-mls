@@ -1,5 +1,5 @@
 use react_native_mls::{
-    crypto_provider, supported_cipher_suites, ClientOptions, MlsClient, MlsError, ProcessedMessage,
+    supported_cipher_suites, ClientOptions, MlsClient, MlsError, ProcessedMessage,
 };
 
 const CS: u16 = 1; // MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519
@@ -18,13 +18,7 @@ fn expect_app(msg: ProcessedMessage) -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn supports_expected_cipher_suites() {
     let suites = supported_cipher_suites();
-    // P-521 (5) is only available with AWS-LC.
-    let expected: &[u16] = if cfg!(feature = "aws-lc") {
-        &[1, 2, 3, 5, 7]
-    } else {
-        &[1, 2, 3, 7]
-    };
-    for &cs in expected {
+    for cs in [1, 2, 3, 7] {
         assert!(
             suites.contains(&cs),
             "missing cipher suite {cs}: {suites:?}"
@@ -33,24 +27,14 @@ fn supports_expected_cipher_suites() {
 }
 
 #[test]
-fn reports_the_crypto_provider() {
-    let expected = if cfg!(feature = "aws-lc") {
-        "aws-lc"
-    } else {
-        "rustcrypto"
-    };
-    assert_eq!(crypto_provider(), expected);
-}
-
-#[test]
 fn every_cipher_suite_runs_a_conversation() {
     for cs in supported_cipher_suites() {
         let alice = MlsClient::create(b"alice".to_vec(), cs, None).unwrap();
         let bob = MlsClient::create(b"bob".to_vec(), cs, None).unwrap();
 
-        let group = alice.create_group(None).unwrap();
+        let group = alice.create_group(None, None).unwrap();
         let bundle = group
-            .add_members(vec![bob.generate_key_package().unwrap().key_package])
+            .add_members(vec![bob.generate_key_package(None).unwrap().key_package])
             .unwrap();
         group.merge_pending_commit().unwrap();
         let bob_group = bob.join_group(bundle.welcome.unwrap(), None).unwrap();
@@ -59,7 +43,7 @@ fn every_cipher_suite_runs_a_conversation() {
             .encrypt(b"hello".to_vec(), None)
             .unwrap()
             .ciphertext;
-        let (sender, data) = expect_app(group.process_message(ct).unwrap().message);
+        let (sender, data) = expect_app(group.process_message(ct, None).unwrap().message);
         assert_eq!((sender, data), (b"bob".to_vec(), b"hello".to_vec()), "{cs}");
 
         // The exported state, with its signature key, restores under the same suite.
@@ -70,7 +54,7 @@ fn every_cipher_suite_runs_a_conversation() {
             .encrypt(b"again".to_vec(), None)
             .unwrap()
             .ciphertext;
-        let (_, data) = expect_app(bob_group.process_message(ct).unwrap().message);
+        let (_, data) = expect_app(bob_group.process_message(ct, None).unwrap().message);
         assert_eq!(data, b"again", "{cs}");
     }
 }
@@ -81,14 +65,14 @@ fn create_add_message_remove() {
     let bob = client("bob");
     let carol = client("carol");
 
-    let group = alice.create_group(Some(b"chat-1".to_vec())).unwrap();
+    let group = alice.create_group(Some(b"chat-1".to_vec()), None).unwrap();
     assert_eq!(group.epoch(), 0);
 
     // Alice adds Bob and Carol in one commit.
     let bundle = group
         .add_members(vec![
-            bob.generate_key_package().unwrap().key_package,
-            carol.generate_key_package().unwrap().key_package,
+            bob.generate_key_package(None).unwrap().key_package,
+            carol.generate_key_package(None).unwrap().key_package,
         ])
         .unwrap();
     assert!(group.has_pending_commit());
@@ -120,12 +104,12 @@ fn create_add_message_remove() {
         .encrypt(b"hi all".to_vec(), None)
         .unwrap()
         .ciphertext;
-    let (sender, data) = expect_app(group.process_message(ct.clone()).unwrap().message);
+    let (sender, data) = expect_app(group.process_message(ct.clone(), None).unwrap().message);
     assert_eq!(
         (sender.as_slice(), data.as_slice()),
         (&b"bob"[..], &b"hi all"[..])
     );
-    let (_, data) = expect_app(carol_group.process_message(ct).unwrap().message);
+    let (_, data) = expect_app(carol_group.process_message(ct, None).unwrap().message);
     assert_eq!(data, b"hi all");
 
     // Alice removes Carol.
@@ -139,7 +123,7 @@ fn create_add_message_remove() {
     group.merge_pending_commit().unwrap();
 
     match bob_group
-        .process_message(bundle.commit.clone())
+        .process_message(bundle.commit.clone(), None)
         .unwrap()
         .message
     {
@@ -153,7 +137,11 @@ fn create_add_message_remove() {
         }
         other => panic!("expected commit, got {other:?}"),
     }
-    match carol_group.process_message(bundle.commit).unwrap().message {
+    match carol_group
+        .process_message(bundle.commit, None)
+        .unwrap()
+        .message
+    {
         ProcessedMessage::Commit { removed_self, .. } => assert!(removed_self),
         other => panic!("expected commit, got {other:?}"),
     }
@@ -163,9 +151,9 @@ fn create_add_message_remove() {
         .encrypt(b"carol is gone".to_vec(), None)
         .unwrap()
         .ciphertext;
-    let (_, data) = expect_app(bob_group.process_message(ct.clone()).unwrap().message);
+    let (_, data) = expect_app(bob_group.process_message(ct.clone(), None).unwrap().message);
     assert_eq!(data, b"carol is gone");
-    assert!(carol_group.process_message(ct).is_err());
+    assert!(carol_group.process_message(ct, None).is_err());
 }
 
 #[test]
@@ -173,17 +161,17 @@ fn export_and_restore_mid_conversation() {
     let alice = client("alice");
     let bob = client("bob");
 
-    let group = alice.create_group(None).unwrap();
+    let group = alice.create_group(None, None).unwrap();
     let group_id = group.group_id();
     assert_eq!(group_id.len(), 32);
     let bundle = group
-        .add_members(vec![bob.generate_key_package().unwrap().key_package])
+        .add_members(vec![bob.generate_key_package(None).unwrap().key_package])
         .unwrap();
     group.merge_pending_commit().unwrap();
     let bob_group = bob.join_group(bundle.welcome.unwrap(), None).unwrap();
 
     let m1 = group.encrypt(b"one".to_vec(), None).unwrap().ciphertext;
-    expect_app(bob_group.process_message(m1).unwrap().message);
+    expect_app(bob_group.process_message(m1, None).unwrap().message);
 
     // Both sides persist, drop everything, and restore.
     let alice_state = alice.export_state().unwrap();
@@ -200,13 +188,13 @@ fn export_and_restore_mid_conversation() {
     assert_eq!(group.epoch(), bob_group.epoch());
 
     let m2 = group.encrypt(b"two".to_vec(), None).unwrap().ciphertext;
-    let (_, data) = expect_app(bob_group.process_message(m2).unwrap().message);
+    let (_, data) = expect_app(bob_group.process_message(m2, None).unwrap().message);
     assert_eq!(data, b"two");
 
     // Bob refreshes his keys; Alice applies it.
     let bundle = bob_group.commit().unwrap();
     bob_group.merge_pending_commit().unwrap();
-    group.process_message(bundle.commit).unwrap();
+    group.process_message(bundle.commit, None).unwrap();
     assert_eq!(
         group.epoch_authenticator().unwrap(),
         bob_group.epoch_authenticator().unwrap()
@@ -217,9 +205,9 @@ fn export_and_restore_mid_conversation() {
 fn late_message_from_previous_epoch_is_decrypted() {
     let alice = client("alice");
     let bob = client("bob");
-    let group = alice.create_group(None).unwrap();
+    let group = alice.create_group(None, None).unwrap();
     let bundle = group
-        .add_members(vec![bob.generate_key_package().unwrap().key_package])
+        .add_members(vec![bob.generate_key_package(None).unwrap().key_package])
         .unwrap();
     group.merge_pending_commit().unwrap();
     let bob_group = bob.join_group(bundle.welcome.unwrap(), None).unwrap();
@@ -235,10 +223,10 @@ fn late_message_from_previous_epoch_is_decrypted() {
     // Even across a save/restore.
     let alice = MlsClient::restore(alice.export_state().unwrap()).unwrap();
     let group = alice.load_group(group.group_id()).unwrap();
-    let (_, data) = expect_app(group.process_message(late).unwrap().message);
+    let (_, data) = expect_app(group.process_message(late, None).unwrap().message);
     assert_eq!(data, b"late");
 
-    bob_group.process_message(bundle.commit).unwrap();
+    bob_group.process_message(bundle.commit, None).unwrap();
     assert_eq!(bob_group.epoch(), 2);
 }
 
@@ -251,9 +239,9 @@ fn external_ratchet_tree() {
     let alice = MlsClient::create(b"alice".to_vec(), 3, Some(options)).unwrap();
     let bob = MlsClient::create(b"bob".to_vec(), 3, None).unwrap();
 
-    let group = alice.create_group(None).unwrap();
+    let group = alice.create_group(None, None).unwrap();
     let bundle = group
-        .add_members(vec![bob.generate_key_package().unwrap().key_package])
+        .add_members(vec![bob.generate_key_package(None).unwrap().key_package])
         .unwrap();
     group.merge_pending_commit().unwrap();
     let tree = bundle.ratchet_tree.expect("tree must be returned");
@@ -268,9 +256,9 @@ fn external_ratchet_tree() {
 fn clear_pending_commit_after_lost_race() {
     let alice = client("alice");
     let bob = client("bob");
-    let group = alice.create_group(None).unwrap();
+    let group = alice.create_group(None, None).unwrap();
     let bundle = group
-        .add_members(vec![bob.generate_key_package().unwrap().key_package])
+        .add_members(vec![bob.generate_key_package(None).unwrap().key_package])
         .unwrap();
     group.merge_pending_commit().unwrap();
     let bob_group = bob.join_group(bundle.welcome.unwrap(), None).unwrap();
@@ -282,7 +270,7 @@ fn clear_pending_commit_after_lost_race() {
 
     group.clear_pending_commit().unwrap();
     assert!(!group.has_pending_commit());
-    group.process_message(bob_commit.commit).unwrap();
+    group.process_message(bob_commit.commit, None).unwrap();
     assert_eq!(group.epoch(), 2);
 }
 
@@ -308,9 +296,9 @@ fn errors_are_typed() {
         alice.load_group(b"nope".to_vec()),
         Err(MlsError::GroupNotFound)
     ));
-    let group = alice.create_group(None).unwrap();
+    let group = alice.create_group(None, None).unwrap();
     assert!(matches!(
-        group.process_message(vec![1, 2, 3]),
+        group.process_message(vec![1, 2, 3], None),
         Err(MlsError::InvalidInput { .. })
     ));
     assert!(matches!(
@@ -330,9 +318,9 @@ fn pair() -> (
 ) {
     let alice = client("alice");
     let bob = client("bob");
-    let group = alice.create_group(None).unwrap();
+    let group = alice.create_group(None, None).unwrap();
     let bundle = group
-        .add_members(vec![bob.generate_key_package().unwrap().key_package])
+        .add_members(vec![bob.generate_key_package(None).unwrap().key_package])
         .unwrap();
     group.merge_pending_commit().unwrap();
     let bob_group = bob.join_group(bundle.welcome.unwrap(), None).unwrap();
@@ -352,8 +340,8 @@ fn every_handle_to_a_group_shares_one_state() {
 
     let c1 = h1.encrypt(b"first".to_vec(), None).unwrap().ciphertext;
     let c2 = h2.encrypt(b"second".to_vec(), None).unwrap().ciphertext;
-    let (_, d1) = expect_app(bob_group.process_message(c1).unwrap().message);
-    let (_, d2) = expect_app(bob_group.process_message(c2).unwrap().message);
+    let (_, d1) = expect_app(bob_group.process_message(c1, None).unwrap().message);
+    let (_, d2) = expect_app(bob_group.process_message(c2, None).unwrap().message);
     assert_eq!((d1, d2), (b"first".to_vec(), b"second".to_vec()));
 
     // Once every handle is gone, loading again starts from the stored state.
@@ -361,7 +349,7 @@ fn every_handle_to_a_group_shares_one_state() {
     drop((group, h1, h2));
     let again = alice.load_group(id).unwrap();
     let c3 = again.encrypt(b"third".to_vec(), None).unwrap().ciphertext;
-    let (_, d3) = expect_app(bob_group.process_message(c3).unwrap().message);
+    let (_, d3) = expect_app(bob_group.process_message(c3, None).unwrap().message);
     assert_eq!(d3, b"third");
 }
 
@@ -372,7 +360,7 @@ fn operations_return_the_new_group_state() {
     let out = group.encrypt(b"hi".to_vec(), None).unwrap();
     assert_eq!(out.group_state, group.export_state().unwrap());
 
-    let processed = bob_group.process_message(out.ciphertext).unwrap();
+    let processed = bob_group.process_message(out.ciphertext, None).unwrap();
     assert_eq!(processed.group_state, bob_group.export_state().unwrap());
 
     let bundle = group.commit().unwrap();
@@ -392,8 +380,12 @@ fn groups_are_saved_and_restored_separately() {
     let mut saved_client;
     let mut saved_groups = std::collections::BTreeMap::new();
 
-    let with_bob = alice.create_group(Some(b"with-bob".to_vec())).unwrap();
-    let with_carol = alice.create_group(Some(b"with-carol".to_vec())).unwrap();
+    let with_bob = alice
+        .create_group(Some(b"with-bob".to_vec()), None)
+        .unwrap();
+    let with_carol = alice
+        .create_group(Some(b"with-carol".to_vec()), None)
+        .unwrap();
     let mut bob_group = None;
     let mut carol_group = None;
     for (group, peer, slot) in [
@@ -401,7 +393,7 @@ fn groups_are_saved_and_restored_separately() {
         (&with_carol, &carol, &mut carol_group),
     ] {
         let bundle = group
-            .add_members(vec![peer.generate_key_package().unwrap().key_package])
+            .add_members(vec![peer.generate_key_package(None).unwrap().key_package])
             .unwrap();
         let merged = group.merge_pending_commit().unwrap();
         saved_groups.insert(group.group_id(), merged.group_state);
@@ -415,7 +407,12 @@ fn groups_are_saved_and_restored_separately() {
     let carol_state_before = saved_groups[&with_carol.group_id()].clone();
     saved_groups.insert(with_bob.group_id(), out.group_state);
     assert_eq!(saved_groups[&with_carol.group_id()], carol_state_before);
-    expect_app(bob_group.process_message(out.ciphertext).unwrap().message);
+    expect_app(
+        bob_group
+            .process_message(out.ciphertext, None)
+            .unwrap()
+            .message,
+    );
 
     // The client state holds no groups.
     assert!(MlsClient::restore(saved_client.clone())
@@ -433,21 +430,26 @@ fn groups_are_saved_and_restored_separately() {
 
     let with_bob = alice.load_group(b"with-bob".to_vec()).unwrap();
     let c = with_bob.encrypt(b"after restore".to_vec(), None).unwrap();
-    let (_, data) = expect_app(bob_group.process_message(c.ciphertext).unwrap().message);
+    let (_, data) = expect_app(
+        bob_group
+            .process_message(c.ciphertext, None)
+            .unwrap()
+            .message,
+    );
     assert_eq!(data, b"after restore");
 
     let reply = carol_group.encrypt(b"hi alice".to_vec(), None).unwrap();
     let with_carol = alice.load_group(b"with-carol".to_vec()).unwrap();
     let (sender, data) = expect_app(
         with_carol
-            .process_message(reply.ciphertext)
+            .process_message(reply.ciphertext, None)
             .unwrap()
             .message,
     );
     assert_eq!((sender, data), (b"carol".to_vec(), b"hi alice".to_vec()));
 
     // Generating a key package returns the client's new state.
-    let kp = alice.generate_key_package().unwrap();
+    let kp = alice.generate_key_package(None).unwrap();
     saved_client = kp.client_state;
     assert_eq!(saved_client, alice.export_client_state().unwrap());
 }

@@ -26,9 +26,6 @@ const pkg = require('../package.json');
 
 const MIN_ANDROID_SDK = 24;
 const MIN_IOS_VERSION = '15.1';
-const CRYPTO_PROVIDERS = ['rustcrypto', 'aws-lc'];
-// Read by MlsNative.podspec to pick the matching prebuilt xcframework.
-const CRYPTO_PROVIDER_KEY = 'react-native-mls.cryptoProvider';
 
 function compareVersions(a, b) {
   const pa = String(a).split('.').map(Number);
@@ -47,7 +44,7 @@ function maxVersion(a, b) {
 
 /**
  * @param {import('@expo/config-plugins').ExpoConfig} config
- * @param {{ android?: { minSdkVersion?: number, cryptoProvider?: string }, ios?: { deploymentTarget?: string, cryptoProvider?: 'rustcrypto' | 'aws-lc' } } | void} props
+ * @param {{ android?: { minSdkVersion?: number }, ios?: { deploymentTarget?: string } } | void} props
  */
 function withMls(config, props) {
   const options = props || {};
@@ -58,20 +55,6 @@ function withMls(config, props) {
   const requestedIos = options.ios?.deploymentTarget;
   const minSdk = Math.max(MIN_ANDROID_SDK, requestedSdk || 0);
   const iosTarget = maxVersion(requestedIos, MIN_IOS_VERSION);
-
-  const cryptoProvider = options.ios?.cryptoProvider ?? 'rustcrypto';
-  if (!CRYPTO_PROVIDERS.includes(cryptoProvider)) {
-    throw new Error(
-      `react-native-mls: unknown ios.cryptoProvider "${cryptoProvider}". Use "rustcrypto" or "aws-lc".`
-    );
-  }
-  if (options.android?.cryptoProvider !== undefined) {
-    WarningAggregator.addWarningForPlatform(
-      'android',
-      'react-native-mls',
-      'android.cryptoProvider is ignored: Android always uses RustCrypto. AWS-LC is only available on iOS (ios.cryptoProvider).'
-    );
-  }
 
   const newArch = [
     config.newArchEnabled,
@@ -107,8 +90,6 @@ function withMls(config, props) {
     } else if (requestedIos) {
       cfg.modResults[key] = iosTarget;
     }
-    // Always written, so switching back to the default takes effect too.
-    cfg.modResults[CRYPTO_PROVIDER_KEY] = cryptoProvider;
     return cfg;
   });
 
@@ -118,4 +99,3 @@ function withMls(config, props) {
 module.exports = createRunOncePlugin(withMls, pkg.name, pkg.version);
 module.exports.MIN_ANDROID_SDK = MIN_ANDROID_SDK;
 module.exports.MIN_IOS_VERSION = MIN_IOS_VERSION;
-module.exports.CRYPTO_PROVIDER_KEY = CRYPTO_PROVIDER_KEY;

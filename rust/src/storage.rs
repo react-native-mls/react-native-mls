@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use mls_rs_codec::{MlsDecode, MlsEncode, MlsSize};
 use mls_rs_core::group::{EpochRecord, GroupState, GroupStateStorage};
 use mls_rs_core::key_package::{KeyPackageData, KeyPackageStorage};
+use mls_rs_core::psk::{ExternalPskId, PreSharedKey, PreSharedKeyStorage};
 use zeroize::Zeroizing;
 
 use crate::error::StorageError;
@@ -23,17 +24,49 @@ pub(crate) struct StoredEpoch {
     pub data: Vec<u8>,
 }
 
+/// A reinitialization committed in a group: the parameters of the group
+/// that replaces it, and the signature key for the new group when the
+/// cipher suite changes (a new key pair is needed for the new suite).
+#[derive(Clone, MlsEncode, MlsDecode, MlsSize)]
+pub(crate) struct ReinitRecord {
+    #[mls_codec(with = "mls_rs_codec::byte_vec")]
+    pub group_id: Vec<u8>,
+    pub cipher_suite: u16,
+    /// The new group's context extensions, MLS-encoded.
+    #[mls_codec(with = "mls_rs_codec::byte_vec")]
+    pub extensions: Vec<u8>,
+    pub signer: Option<ReinitSigner>,
+}
+
+#[derive(Clone, MlsEncode, MlsDecode, MlsSize)]
+pub(crate) struct ReinitSigner {
+    #[mls_codec(with = "mls_rs_codec::byte_vec")]
+    pub public_key: Vec<u8>,
+    #[mls_codec(with = "mls_rs_codec::byte_vec")]
+    pub secret_key: Vec<u8>,
+}
+
+impl Drop for ReinitSigner {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.secret_key);
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct StoredGroup {
     pub state: Zeroizing<Vec<u8>>,
     /// Prior epochs, oldest first. Needed to decrypt messages that arrive
     /// after the group has moved to a newer epoch.
     pub epochs: Vec<StoredEpoch>,
+    /// Set once a commit with a ReInit proposal was applied.
+    pub reinit: Option<ReinitRecord>,
 }
 
 pub(crate) struct Store {
     pub groups: BTreeMap<Vec<u8>, StoredGroup>,
     pub key_packages: BTreeMap<Vec<u8>, KeyPackageData>,
+    /// External pre-shared keys by id.
+    pub external_psks: BTreeMap<Vec<u8>, Zeroizing<Vec<u8>>>,
     pub max_epoch_retention: usize,
 }
 
@@ -42,6 +75,7 @@ impl Store {
         Self {
             groups: BTreeMap::new(),
             key_packages: BTreeMap::new(),
+            external_psks: BTreeMap::new(),
             max_epoch_retention,
         }
     }
@@ -151,5 +185,17 @@ impl KeyPackageStorage for SharedStore {
 
     fn get(&self, id: &[u8]) -> Result<Option<KeyPackageData>, Self::Error> {
         Ok(self.lock().key_packages.get(id).cloned())
+    }
+}
+
+impl PreSharedKeyStorage for SharedStore {
+    type Error = StorageError;
+
+    fn get(&self, id: &ExternalPskId) -> Result<Option<PreSharedKey>, Self::Error> {
+        Ok(self
+            .lock()
+            .external_psks
+            .get(id.as_ref())
+            .map(|secret| PreSharedKey::new(secret.to_vec())))
     }
 }

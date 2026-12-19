@@ -1,6 +1,5 @@
 # Builds the Rust library into the prebuilt binaries shipped in the npm
-# package: two iOS xcframeworks (RustCrypto and AWS-LC) and Android static
-# libraries (RustCrypto) for each ABI.
+# package: an iOS xcframework and Android static libraries for each ABI.
 # Called by ci.yml and release.yml.
 name: Build native binaries
 
@@ -53,12 +52,8 @@ jobs:
       - name: Setup
         uses: ./.github/actions/setup
 
-      # bindgen-cli: aws-lc-sys has no pre-generated bindings for the iOS
-      # targets, so it generates them at build time.
-      - name: Install Rust iOS targets and bindgen-cli
-        run: |
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-          cargo install bindgen-cli --locked
+      - name: Install Rust iOS targets
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
@@ -66,32 +61,9 @@ jobs:
           workspaces: rust
           key: ios
 
-      # Two xcframeworks, one per crypto provider; MlsNative.podspec links
-      # the one the app chose. ubrn has no option for Cargo features, so the
-      # AWS-LC flavor is built with cargo first and only packaged by ubrn.
-      #
-      # IPHONEOS_DEPLOYMENT_TARGET makes rustc and the AWS-LC C build target
-      # the same iOS version (the package minimum). Without it AWS-LC is
-      # built for the SDK's iOS version and the link fails. The SDK paths
-      # point bindgen at the matching headers for each target.
-      - name: Build Rust for iOS (AWS-LC)
-        env:
-          IPHONEOS_DEPLOYMENT_TARGET: '15.1'
-        run: |
-          device_sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-          sim_sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="--sysroot=$device_sdk"
-          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="--sysroot=$sim_sdk"
-          export BINDGEN_EXTRA_CLANG_ARGS_x86_64_apple_ios="--sysroot=$sim_sdk"
-          for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
-            cargo build --manifest-path rust/Cargo.toml --release --target "$target" \
-              --no-default-features --features aws-lc
-          done
-          yarn ubrn build ios --config ubrn.config.yaml --release --no-cargo
-          rm -rf build/ReactNativeMlsFrameworkAwsLc.xcframework
-          mv build/ReactNativeMlsFramework.xcframework build/ReactNativeMlsFrameworkAwsLc.xcframework
-
-      - name: Build Rust for iOS (RustCrypto)
+      # IPHONEOS_DEPLOYMENT_TARGET makes rustc target the package's minimum
+      # iOS version.
+      - name: Build Rust for iOS
         env:
           IPHONEOS_DEPLOYMENT_TARGET: '15.1'
         run: yarn ubrn build ios --config ubrn.config.yaml --release
@@ -100,7 +72,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-xcframework
-          path: |
-            build/ReactNativeMlsFramework.xcframework
-            build/ReactNativeMlsFrameworkAwsLc.xcframework
+          path: build/ReactNativeMlsFramework.xcframework
           if-no-files-found: error

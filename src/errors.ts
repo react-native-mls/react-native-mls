@@ -5,7 +5,9 @@ export type MlsErrorCode =
   | 'UNSUPPORTED_CIPHER_SUITE'
   | 'GROUP_NOT_FOUND'
   | 'INVALID_STATE'
-  | 'PROTOCOL';
+  | 'PROTOCOL'
+  /** An app callback rejected the operation, or threw. */
+  | 'REJECTED';
 
 const CODES: Record<string, MlsErrorCode> = {
   InvalidInput: 'INVALID_INPUT',
@@ -13,6 +15,7 @@ const CODES: Record<string, MlsErrorCode> = {
   GroupNotFound: 'GROUP_NOT_FOUND',
   InvalidState: 'INVALID_STATE',
   Protocol: 'PROTOCOL',
+  Rejected: 'REJECTED',
 };
 
 /**

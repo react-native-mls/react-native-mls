@@ -11,8 +11,6 @@ appId: io.github.reactnativemls.example
 - extendedWaitUntil:
     visible: 'Bob decrypted: .*'
     timeout: 30000
-# The crypto provider the run expects (passed with -e PROVIDER=...).
-- assertVisible: "react-native-mls native .* \\(${PROVIDER}\\)"
 - assertVisible: "Alice created a group and added Bob .*"
 - assertVisible: "Bob joined: 2 members"
 - assertVisible: 'Alice decrypted: "Hello from Bob!" .*'

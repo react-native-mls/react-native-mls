@@ -1,6 +1,6 @@
 [package]
 name = "react-native-mls"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "UniFFI bindings over mls-rs (RFC 9420) for the react-native-mls package"
 license = "Apache-2.0"
@@ -24,23 +24,19 @@ mls-rs = { version = "0.58", default-features = false, features = [
     "prior_epoch",
     "private_message",
     "tree_index",
+    "psk",
+    "custom_proposal",
+    "x509",
 ] }
 mls-rs-codec = "0.7"
-mls-rs-core = { version = "0.27", default-features = false, features = ["std"] }
-mls-rs-crypto-awslc = { version = "0.28.1", optional = true }
-mls-rs-crypto-rustcrypto = { version = "0.24", optional = true }
+mls-rs-core = { version = "0.27", default-features = false, features = ["std", "x509"] }
+mls-rs-crypto-rustcrypto = { version = "0.24", features = ["x509"] }
+mls-rs-identity-x509 = "0.23"
 thiserror = "2"
 # Must match the uniffi version pinned by uniffi-bindgen-react-native.
 uniffi = "=0.31"
 zeroize = "1"
 
-[features]
-# The crypto provider. Exactly one must be enabled. RustCrypto is the
-# default and is used on every platform; AWS-LC is an opt-in build for iOS
-# (it crashes on x86_64 Android, a target aws-lc-rs does not test).
-default = ["rustcrypto"]
-rustcrypto = ["dep:mls-rs-crypto-rustcrypto"]
-aws-lc = ["dep:mls-rs-crypto-awslc"]
 
 [profile.release]
 codegen-units = 1

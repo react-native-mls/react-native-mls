@@ -13,8 +13,7 @@ print(next(d["udid"] for r in ios for d in devices[r] if d["name"].startswith("i
 echo "Using simulator $udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"
-if ! maestro --device "$udid" test -e PROVIDER="${REACT_NATIVE_MLS_CRYPTO_PROVIDER:-rustcrypto}" \
-    --debug-output "$here/output" "$here/demo.yaml"; then
+if ! maestro --device "$udid" test --debug-output "$here/output" "$here/demo.yaml"; then
   echo "::group::Text on screen"
   maestro --device "$udid" hierarchy 2>/dev/null | grep -o '"text" *: *"[^"]*"' | grep -v '": *""' || true
   echo "::endgroup::"

@@ -25,6 +25,11 @@ pub enum MlsError {
     /// unknown member, pending commit, ...).
     #[error("mls protocol error: {message}")]
     Protocol { message: String },
+
+    /// An app callback (proposal approval or credential validation) threw,
+    /// or rejected what it was asked about.
+    #[error("rejected by app callback: {message}")]
+    Rejected { message: String },
 }
 
 impl MlsError {
@@ -41,8 +46,42 @@ impl MlsError {
     }
 }
 
+impl From<uniffi::UnexpectedUniFFICallbackError> for MlsError {
+    fn from(err: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Rejected {
+            message: format!("callback threw: {}", err.reason),
+        }
+    }
+}
+
+impl From<mls_rs_crypto_rustcrypto::x509::X509Error> for MlsError {
+    fn from(err: mls_rs_crypto_rustcrypto::x509::X509Error) -> Self {
+        Self::invalid_input(format!("x509: {err}"))
+    }
+}
+
+/// Lets app-callback errors pass through mls-rs (MlsRules and
+/// IdentityProvider errors).
+impl mls_rs_core::error::IntoAnyError for MlsError {
+    fn into_dyn_error(self) -> Result<Box<dyn std::error::Error + Send + Sync>, Self> {
+        Ok(self.into())
+    }
+}
+
 impl From<mls_rs::error::MlsError> for MlsError {
     fn from(err: mls_rs::error::MlsError) -> Self {
+        // Our own errors (from app callbacks) come back wrapped by mls-rs.
+        if let mls_rs::error::MlsError::MlsRulesError(inner)
+        | mls_rs::error::MlsError::IdentityProviderError(inner) = &err
+        {
+            if let Some(MlsError::Rejected { message }) =
+                inner.inner_dyn_error().downcast_ref::<MlsError>()
+            {
+                return Self::Rejected {
+                    message: message.clone(),
+                };
+            }
+        }
         Self::Protocol {
             message: err.to_string(),
         }

@@ -5,7 +5,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 adb install -r "$here/../android/app/build/outputs/apk/release/app-release.apk"
 adb logcat -c
-if ! maestro test -e PROVIDER=rustcrypto --debug-output "$here/output" "$here/demo.yaml"; then
+if ! maestro test --debug-output "$here/output" "$here/demo.yaml"; then
   mkdir -p "$here/output"
   adb logcat -d > "$here/output/logcat.txt" || true
   echo "::group::logcat (crashes, React Native, native linker)"

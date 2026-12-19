@@ -8,6 +8,7 @@ import {
   type UniffiRustFutureContinuationCallback,
   type UniffiForeignFutureDroppedCallback,
   type UniffiForeignFutureDroppedCallbackStruct,
+  type UniffiVTableCallbackInterfaceReactNativeMlsMlsCallbacks,
 } from './react_native_mls-ffi';
 import {
   type Cursor as UniffiCursor,
@@ -16,11 +17,14 @@ import {
   type UniffiGcObject,
   type UniffiHandle,
   type UniffiObjectFactory,
+  type UniffiReferenceHolder,
+  type UniffiRustCallStatus,
   AbstractFfiConverterByteArray,
   FfiConverterArray,
   FfiConverterArrayBuffer,
   FfiConverterBool,
   FfiConverterObject,
+  FfiConverterObjectWithCallbacks,
   FfiConverterOptional,
   FfiConverterUInt16,
   FfiConverterUInt32,
@@ -31,11 +35,13 @@ import {
   UniffiEnum,
   UniffiError,
   UniffiInternalError,
+  UniffiResult,
   UniffiRustCaller,
   destructorGuardSymbol,
   pointerLiteralSymbol,
   uniffiCreateFfiConverterString,
   uniffiCreateRecord,
+  uniffiTraitInterfaceCallWithError,
   uniffiTypeNameSymbol,
   variantOrdinalSymbol,
 } from '@ubjs/core';
@@ -49,25 +55,6 @@ const uniffiIsDebug =
   false;
 
 // Public interface members begin here.
-
-/**
- * The crypto provider this native library was built with: "rustcrypto" or "aws-lc".
- */
-export function cryptoProvider(): string {
-  const __rb: Uint8Array = uniffiCaller.rustCall(
-    /*caller:*/ (callStatus) => {
-      return nativeModule().ubrn_uniffi_react_native_mls_fn_func_crypto_provider(
-        callStatus
-      );
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
-  );
-  try {
-    return FfiConverterString.lift(__rb);
-  } finally {
-    nativeModule().rustbuffer_free(__rb);
-  }
-}
 
 /**
  * Version of this native library.
@@ -114,19 +101,34 @@ export function supportedCipherSuites(): Array<number> {
 export type ClientOptions = {
   /**
    * Number of past epochs to keep, so late messages can still be
-   * decrypted after the group moved on. Default 3.
+   * decrypted after the group moved on, and resumption pre-shared keys
+   * can refer to them. Default 3.
    */
   maxEpochRetention: number;
   /**
-   * Embed the ratchet tree in Welcome messages. When false, the ratchet
-   * tree returned with each commit must be delivered to new members out of
-   * band. Default true.
+   * Embed the ratchet tree in Welcome and GroupInfo messages. When false,
+   * the ratchet tree returned with each commit must be delivered to new
+   * members out of band. Default true.
    */
   useRatchetTreeExtension: boolean;
   /**
    * Validity of generated key packages, in seconds. Default 90 days.
    */
   keyPackageLifetimeSeconds: bigint;
+  /**
+   * Custom extension types this client supports. Every member must
+   * support a custom type before it can be used in the group context.
+   */
+  extensionTypes: Array<number>;
+  /**
+   * Custom proposal types this client supports.
+   */
+  proposalTypes: Array<number>;
+  /**
+   * DER root certificates that X.509 credentials must chain to. Without
+   * them, members with X.509 credentials are rejected.
+   */
+  x509TrustAnchors: Array<ArrayBuffer>;
 };
 
 /**
@@ -158,18 +160,27 @@ const FfiConverterTypeClientOptions = (() => {
         maxEpochRetention: FfiConverterUInt32.readFromCursor(c),
         useRatchetTreeExtension: FfiConverterBool.readFromCursor(c),
         keyPackageLifetimeSeconds: FfiConverterUInt64.readFromCursor(c),
+        extensionTypes: FfiConverterSequenceUInt16.readFromCursor(c),
+        proposalTypes: FfiConverterSequenceUInt16.readFromCursor(c),
+        x509TrustAnchors: FfiConverterSequenceBytes.readFromCursor(c),
       };
     }
     writeIntoCursor(value: TypeName, c: UniffiCursor): void {
       FfiConverterUInt32.writeIntoCursor(value.maxEpochRetention, c);
       FfiConverterBool.writeIntoCursor(value.useRatchetTreeExtension, c);
       FfiConverterUInt64.writeIntoCursor(value.keyPackageLifetimeSeconds, c);
+      FfiConverterSequenceUInt16.writeIntoCursor(value.extensionTypes, c);
+      FfiConverterSequenceUInt16.writeIntoCursor(value.proposalTypes, c);
+      FfiConverterSequenceBytes.writeIntoCursor(value.x509TrustAnchors, c);
     }
     allocationSize(value: TypeName): number {
       return (
         FfiConverterUInt32.allocationSize(value.maxEpochRetention) +
         FfiConverterBool.allocationSize(value.useRatchetTreeExtension) +
-        FfiConverterUInt64.allocationSize(value.keyPackageLifetimeSeconds)
+        FfiConverterUInt64.allocationSize(value.keyPackageLifetimeSeconds) +
+        FfiConverterSequenceUInt16.allocationSize(value.extensionTypes) +
+        FfiConverterSequenceUInt16.allocationSize(value.proposalTypes) +
+        FfiConverterSequenceBytes.allocationSize(value.x509TrustAnchors)
       );
     }
   }
@@ -247,6 +258,531 @@ const FfiConverterTypeCommitBundle = (() => {
 })();
 
 /**
+ * An MLS extension: a type and opaque data. Custom types should be in the
+ * private-use range 0xF000-0xFFFF (RFC 9420, section 17.3).
+ */
+export type Extension = {
+  extensionType: number;
+  data: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link Extension} record objects.
+ */
+export const Extension = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<Extension, ReturnType<typeof defaults>>(defaults);
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<Extension>,
+  });
+})();
+
+const FfiConverterTypeExtension = (() => {
+  type TypeName = Extension;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        extensionType: FfiConverterUInt16.readFromCursor(c),
+        data: FfiConverterArrayBuffer.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterUInt16.writeIntoCursor(value.extensionType, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.data, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterUInt16.allocationSize(value.extensionType) +
+        FfiConverterArrayBuffer.allocationSize(value.data)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * A custom proposal: a type and opaque data. Custom types should be in the
+ * private-use range 0xF000-0xFFFF (RFC 9420, section 17.4).
+ */
+export type CustomProposal = {
+  proposalType: number;
+  data: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link CustomProposal} record objects.
+ */
+export const CustomProposal = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<CustomProposal, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<CustomProposal>,
+  });
+})();
+
+const FfiConverterTypeCustomProposal = (() => {
+  type TypeName = CustomProposal;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        proposalType: FfiConverterUInt16.readFromCursor(c),
+        data: FfiConverterArrayBuffer.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterUInt16.writeIntoCursor(value.proposalType, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.data, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterUInt16.allocationSize(value.proposalType) +
+        FfiConverterArrayBuffer.allocationSize(value.data)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * Parameters of a group that replaces the current one.
+ */
+export type ReinitParams = {
+  /**
+   * The new group's id; random when absent.
+   */
+  groupId?: ArrayBuffer;
+  cipherSuite: number;
+  extensions: Array<Extension>;
+};
+
+/**
+ * Generated factory for {@link ReinitParams} record objects.
+ */
+export const ReinitParams = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<ReinitParams, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<ReinitParams>,
+  });
+})();
+
+const FfiConverterTypeReinitParams = (() => {
+  type TypeName = ReinitParams;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        groupId: FfiConverterOptionalBytes.readFromCursor(c),
+        cipherSuite: FfiConverterUInt16.readFromCursor(c),
+        extensions: FfiConverterSequenceTypeExtension.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterOptionalBytes.writeIntoCursor(value.groupId, c);
+      FfiConverterUInt16.writeIntoCursor(value.cipherSuite, c);
+      FfiConverterSequenceTypeExtension.writeIntoCursor(value.extensions, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterOptionalBytes.allocationSize(value.groupId) +
+        FfiConverterUInt16.allocationSize(value.cipherSuite) +
+        FfiConverterSequenceTypeExtension.allocationSize(value.extensions)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * Everything a commit can contain. Created commits are pending until
+ * merged (see `MlsGroup::merge_pending_commit`).
+ */
+export type CommitParams = {
+  /**
+   * Key packages of members to add.
+   */
+  add: Array<ArrayBuffer>;
+  /**
+   * Leaf indexes of members to remove.
+   */
+  remove: Array<number>;
+  /**
+   * Ids of external pre-shared keys to inject.
+   */
+  externalPsks: Array<ArrayBuffer>;
+  /**
+   * Epochs whose resumption secret to inject.
+   */
+  resumptionPskEpochs: Array<bigint>;
+  /**
+   * Replaces all group context extensions.
+   */
+  groupContextExtensions?: Array<Extension>;
+  /**
+   * Replaces this member's leaf node extensions.
+   */
+  leafNodeExtensions?: Array<Extension>;
+  customProposals: Array<CustomProposal>;
+  /**
+   * Ends this group in favor of a new one (see `MlsGroup::reinit_commit`).
+   */
+  reinit?: ReinitParams;
+  /**
+   * Put the client's current credential (see `MlsClient::set_credential`)
+   * in this member's leaf.
+   */
+  updateCredential: boolean;
+  authenticatedData?: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link CommitParams} record objects.
+ */
+export const CommitParams = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<CommitParams, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<CommitParams>,
+  });
+})();
+
+const FfiConverterTypeCommitParams = (() => {
+  type TypeName = CommitParams;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        add: FfiConverterSequenceBytes.readFromCursor(c),
+        remove: FfiConverterSequenceUInt32.readFromCursor(c),
+        externalPsks: FfiConverterSequenceBytes.readFromCursor(c),
+        resumptionPskEpochs: FfiConverterSequenceUInt64.readFromCursor(c),
+        groupContextExtensions:
+          FfiConverterOptionalSequenceTypeExtension.readFromCursor(c),
+        leafNodeExtensions:
+          FfiConverterOptionalSequenceTypeExtension.readFromCursor(c),
+        customProposals:
+          FfiConverterSequenceTypeCustomProposal.readFromCursor(c),
+        reinit: FfiConverterOptionalTypeReinitParams.readFromCursor(c),
+        updateCredential: FfiConverterBool.readFromCursor(c),
+        authenticatedData: FfiConverterOptionalBytes.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterSequenceBytes.writeIntoCursor(value.add, c);
+      FfiConverterSequenceUInt32.writeIntoCursor(value.remove, c);
+      FfiConverterSequenceBytes.writeIntoCursor(value.externalPsks, c);
+      FfiConverterSequenceUInt64.writeIntoCursor(value.resumptionPskEpochs, c);
+      FfiConverterOptionalSequenceTypeExtension.writeIntoCursor(
+        value.groupContextExtensions,
+        c
+      );
+      FfiConverterOptionalSequenceTypeExtension.writeIntoCursor(
+        value.leafNodeExtensions,
+        c
+      );
+      FfiConverterSequenceTypeCustomProposal.writeIntoCursor(
+        value.customProposals,
+        c
+      );
+      FfiConverterOptionalTypeReinitParams.writeIntoCursor(value.reinit, c);
+      FfiConverterBool.writeIntoCursor(value.updateCredential, c);
+      FfiConverterOptionalBytes.writeIntoCursor(value.authenticatedData, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterSequenceBytes.allocationSize(value.add) +
+        FfiConverterSequenceUInt32.allocationSize(value.remove) +
+        FfiConverterSequenceBytes.allocationSize(value.externalPsks) +
+        FfiConverterSequenceUInt64.allocationSize(value.resumptionPskEpochs) +
+        FfiConverterOptionalSequenceTypeExtension.allocationSize(
+          value.groupContextExtensions
+        ) +
+        FfiConverterOptionalSequenceTypeExtension.allocationSize(
+          value.leafNodeExtensions
+        ) +
+        FfiConverterSequenceTypeCustomProposal.allocationSize(
+          value.customProposals
+        ) +
+        FfiConverterOptionalTypeReinitParams.allocationSize(value.reinit) +
+        FfiConverterBool.allocationSize(value.updateCredential) +
+        FfiConverterOptionalBytes.allocationSize(value.authenticatedData)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+// Enum: Credential
+export enum Credential_Tags {
+  Basic = 'Basic',
+  X509 = 'X509',
+  Other = 'Other',
+}
+/**
+ * A member's credential.
+ */
+export const Credential = (() => {
+  type Basic__interface = {
+    tag: Credential_Tags.Basic;
+    inner: Readonly<{ identity: ArrayBuffer }>;
+  };
+  /**
+   * An identifier the app vouches for (MLS does not check it).
+   */
+  class Basic_ extends UniffiEnum implements Basic__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Credential';
+    readonly tag = Credential_Tags.Basic;
+    readonly inner: Readonly<{ identity: ArrayBuffer }>;
+    constructor(inner: { identity: ArrayBuffer }) {
+      super('Credential', 'Basic');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { identity: ArrayBuffer }): Basic_ {
+      return new Basic_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Basic_ {
+      return obj.tag === Credential_Tags.Basic;
+    }
+  }
+
+  type X509__interface = {
+    tag: Credential_Tags.X509;
+    inner: Readonly<{ certificateChain: Array<ArrayBuffer> }>;
+  };
+  /**
+   * An X.509 certificate chain, DER-encoded, leaf first.
+   */
+  class X509_ extends UniffiEnum implements X509__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Credential';
+    readonly tag = Credential_Tags.X509;
+    readonly inner: Readonly<{ certificateChain: Array<ArrayBuffer> }>;
+    constructor(inner: { certificateChain: Array<ArrayBuffer> }) {
+      super('Credential', 'X509');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { certificateChain: Array<ArrayBuffer> }): X509_ {
+      return new X509_(inner);
+    }
+
+    static instanceOf(obj: any): obj is X509_ {
+      return obj.tag === Credential_Tags.X509;
+    }
+  }
+
+  type Other__interface = {
+    tag: Credential_Tags.Other;
+    inner: Readonly<{ credentialType: number; data: ArrayBuffer }>;
+  };
+  /**
+   * A credential type this library does not interpret.
+   */
+  class Other_ extends UniffiEnum implements Other__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Credential';
+    readonly tag = Credential_Tags.Other;
+    readonly inner: Readonly<{ credentialType: number; data: ArrayBuffer }>;
+    constructor(inner: { credentialType: number; data: ArrayBuffer }) {
+      super('Credential', 'Other');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { credentialType: number; data: ArrayBuffer }): Other_ {
+      return new Other_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Other_ {
+      return obj.tag === Credential_Tags.Other;
+    }
+  }
+
+  function instanceOf(obj: any): obj is Credential {
+    return obj[uniffiTypeNameSymbol] === 'Credential';
+  }
+
+  return Object.freeze({
+    instanceOf,
+    Basic: Basic_,
+    X509: X509_,
+    Other: Other_,
+  });
+})();
+/**
+ * A member's credential.
+ */
+export type Credential = InstanceType<
+  (typeof Credential)['Basic' | 'X509' | 'Other']
+>;
+
+// FfiConverter for enum Credential
+const FfiConverterTypeCredential = (() => {
+  type TypeName = Credential;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      switch (c.readI32()) {
+        case 1:
+          return new Credential.Basic({
+            identity: FfiConverterArrayBuffer.readFromCursor(c),
+          });
+        case 2:
+          return new Credential.X509({
+            certificateChain: FfiConverterSequenceBytes.readFromCursor(c),
+          });
+        case 3:
+          return new Credential.Other({
+            credentialType: FfiConverterUInt16.readFromCursor(c),
+            data: FfiConverterArrayBuffer.readFromCursor(c),
+          });
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      switch (value.tag) {
+        case Credential_Tags.Basic: {
+          c.writeI32(1);
+          const inner = value.inner;
+          FfiConverterArrayBuffer.writeIntoCursor(inner.identity, c);
+          return;
+        }
+        case Credential_Tags.X509: {
+          c.writeI32(2);
+          const inner = value.inner;
+          FfiConverterSequenceBytes.writeIntoCursor(inner.certificateChain, c);
+          return;
+        }
+        case Credential_Tags.Other: {
+          c.writeI32(3);
+          const inner = value.inner;
+          FfiConverterUInt16.writeIntoCursor(inner.credentialType, c);
+          FfiConverterArrayBuffer.writeIntoCursor(inner.data, c);
+          return;
+        }
+        default:
+          // Throwing from here means that Credential_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case Credential_Tags.Basic: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterArrayBuffer.allocationSize(inner.identity);
+          return size;
+        }
+        case Credential_Tags.X509: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterSequenceBytes.allocationSize(
+            inner.certificateChain
+          );
+          return size;
+        }
+        case Credential_Tags.Other: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterUInt16.allocationSize(inner.credentialType);
+          size += FfiConverterArrayBuffer.allocationSize(inner.data);
+          return size;
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * A credential to check, for a group member or a member being added.
+ */
+export type CredentialCheck = {
+  credential: Credential;
+  /**
+   * The identity derived from the credential (see `Member.identity`).
+   */
+  identity: ArrayBuffer;
+  signatureKey: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link CredentialCheck} record objects.
+ */
+export const CredentialCheck = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<CredentialCheck, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<CredentialCheck>,
+  });
+})();
+
+const FfiConverterTypeCredentialCheck = (() => {
+  type TypeName = CredentialCheck;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        credential: FfiConverterTypeCredential.readFromCursor(c),
+        identity: FfiConverterArrayBuffer.readFromCursor(c),
+        signatureKey: FfiConverterArrayBuffer.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterTypeCredential.writeIntoCursor(value.credential, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.identity, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.signatureKey, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeCredential.allocationSize(value.credential) +
+        FfiConverterArrayBuffer.allocationSize(value.identity) +
+        FfiConverterArrayBuffer.allocationSize(value.signatureKey)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
  * An encrypted application message and the group state that produced it.
  */
 export type EncryptOutput = {
@@ -301,543 +837,65 @@ const FfiConverterTypeEncryptOutput = (() => {
 })();
 
 /**
- * A new key package and the client's new state (it holds the private part
- * of the key package).
+ * Options for joining a group by external commit.
  */
-export type KeyPackageOutput = {
+export type ExternalJoinOptions = {
   /**
-   * The key package, serialized as an MLS message.
+   * Needed when the GroupInfo does not contain the ratchet tree.
    */
-  keyPackage: ArrayBuffer;
+  ratchetTree?: ArrayBuffer;
   /**
-   * The client's state without groups (see `export_client_state`).
+   * Remove this leaf as part of joining, e.g. this user's previous
+   * device state that was lost. It must have the same identity.
    */
-  clientState: ArrayBuffer;
+  removeIndex?: number;
+  authenticatedData?: ArrayBuffer;
+  /**
+   * External pre-shared keys to inject, by id (see `add_external_psk`).
+   */
+  externalPsks: Array<ArrayBuffer>;
 };
 
 /**
- * Generated factory for {@link KeyPackageOutput} record objects.
+ * Generated factory for {@link ExternalJoinOptions} record objects.
  */
-export const KeyPackageOutput = (() => {
+export const ExternalJoinOptions = (() => {
   const defaults = () => ({});
   const create = (() => {
-    return uniffiCreateRecord<KeyPackageOutput, ReturnType<typeof defaults>>(
+    return uniffiCreateRecord<ExternalJoinOptions, ReturnType<typeof defaults>>(
       defaults
     );
   })();
   return Object.freeze({
     create,
     new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<KeyPackageOutput>,
+    defaults: () => Object.freeze(defaults()) as Partial<ExternalJoinOptions>,
   });
 })();
 
-const FfiConverterTypeKeyPackageOutput = (() => {
-  type TypeName = KeyPackageOutput;
+const FfiConverterTypeExternalJoinOptions = (() => {
+  type TypeName = ExternalJoinOptions;
   class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
     readFromCursor(c: UniffiCursor): TypeName {
       return {
-        keyPackage: FfiConverterArrayBuffer.readFromCursor(c),
-        clientState: FfiConverterArrayBuffer.readFromCursor(c),
+        ratchetTree: FfiConverterOptionalBytes.readFromCursor(c),
+        removeIndex: FfiConverterOptionalUInt32.readFromCursor(c),
+        authenticatedData: FfiConverterOptionalBytes.readFromCursor(c),
+        externalPsks: FfiConverterSequenceBytes.readFromCursor(c),
       };
     }
     writeIntoCursor(value: TypeName, c: UniffiCursor): void {
-      FfiConverterArrayBuffer.writeIntoCursor(value.keyPackage, c);
-      FfiConverterArrayBuffer.writeIntoCursor(value.clientState, c);
+      FfiConverterOptionalBytes.writeIntoCursor(value.ratchetTree, c);
+      FfiConverterOptionalUInt32.writeIntoCursor(value.removeIndex, c);
+      FfiConverterOptionalBytes.writeIntoCursor(value.authenticatedData, c);
+      FfiConverterSequenceBytes.writeIntoCursor(value.externalPsks, c);
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterArrayBuffer.allocationSize(value.keyPackage) +
-        FfiConverterArrayBuffer.allocationSize(value.clientState)
-      );
-    }
-  }
-  return new FFIConverter();
-})();
-
-/**
- * A member of a group.
- */
-export type Member = {
-  /**
-   * Leaf index of the member. Stable for as long as the member stays in
-   * the group.
-   */
-  index: number;
-  /**
-   * The identity from the member's basic credential.
-   */
-  identity: ArrayBuffer;
-  /**
-   * The member's signature public key.
-   */
-  signatureKey: ArrayBuffer;
-};
-
-/**
- * Generated factory for {@link Member} record objects.
- */
-export const Member = (() => {
-  const defaults = () => ({});
-  const create = (() => {
-    return uniffiCreateRecord<Member, ReturnType<typeof defaults>>(defaults);
-  })();
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<Member>,
-  });
-})();
-
-const FfiConverterTypeMember = (() => {
-  type TypeName = Member;
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: UniffiCursor): TypeName {
-      return {
-        index: FfiConverterUInt32.readFromCursor(c),
-        identity: FfiConverterArrayBuffer.readFromCursor(c),
-        signatureKey: FfiConverterArrayBuffer.readFromCursor(c),
-      };
-    }
-    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
-      FfiConverterUInt32.writeIntoCursor(value.index, c);
-      FfiConverterArrayBuffer.writeIntoCursor(value.identity, c);
-      FfiConverterArrayBuffer.writeIntoCursor(value.signatureKey, c);
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterUInt32.allocationSize(value.index) +
-        FfiConverterArrayBuffer.allocationSize(value.identity) +
-        FfiConverterArrayBuffer.allocationSize(value.signatureKey)
-      );
-    }
-  }
-  return new FFIConverter();
-})();
-
-/**
- * The result of merging this client's pending commit.
- */
-export type MergeOutput = {
-  /**
-   * The group's new epoch.
-   */
-  epoch: bigint;
-  groupState: ArrayBuffer;
-};
-
-/**
- * Generated factory for {@link MergeOutput} record objects.
- */
-export const MergeOutput = (() => {
-  const defaults = () => ({});
-  const create = (() => {
-    return uniffiCreateRecord<MergeOutput, ReturnType<typeof defaults>>(
-      defaults
-    );
-  })();
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<MergeOutput>,
-  });
-})();
-
-const FfiConverterTypeMergeOutput = (() => {
-  type TypeName = MergeOutput;
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: UniffiCursor): TypeName {
-      return {
-        epoch: FfiConverterUInt64.readFromCursor(c),
-        groupState: FfiConverterArrayBuffer.readFromCursor(c),
-      };
-    }
-    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
-      FfiConverterUInt64.writeIntoCursor(value.epoch, c);
-      FfiConverterArrayBuffer.writeIntoCursor(value.groupState, c);
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterUInt64.allocationSize(value.epoch) +
-        FfiConverterArrayBuffer.allocationSize(value.groupState)
-      );
-    }
-  }
-  return new FFIConverter();
-})();
-
-// Enum: ProcessedMessage
-export enum ProcessedMessage_Tags {
-  Application = 'Application',
-  Commit = 'Commit',
-  Proposal = 'Proposal',
-  Other = 'Other',
-}
-/**
- * What a processed incoming message turned out to be.
- */
-export const ProcessedMessage = (() => {
-  type Application__interface = {
-    tag: ProcessedMessage_Tags.Application;
-    inner: Readonly<{
-      sender: Member;
-      data: ArrayBuffer;
-      authenticatedData: ArrayBuffer;
-    }>;
-  };
-  /**
-   * A decrypted application message.
-   */
-  class Application_ extends UniffiEnum implements Application__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'ProcessedMessage';
-    readonly tag = ProcessedMessage_Tags.Application;
-    readonly inner: Readonly<{
-      sender: Member;
-      data: ArrayBuffer;
-      authenticatedData: ArrayBuffer;
-    }>;
-    constructor(inner: {
-      sender: Member;
-      data: ArrayBuffer;
-      authenticatedData: ArrayBuffer;
-    }) {
-      super('ProcessedMessage', 'Application');
-
-      this.inner = Object.freeze(inner);
-    }
-    static new(inner: {
-      sender: Member;
-      data: ArrayBuffer;
-      authenticatedData: ArrayBuffer;
-    }): Application_ {
-      return new Application_(inner);
-    }
-
-    static instanceOf(obj: any): obj is Application_ {
-      return obj.tag === ProcessedMessage_Tags.Application;
-    }
-  }
-
-  type Commit__interface = {
-    tag: ProcessedMessage_Tags.Commit;
-    inner: Readonly<{
-      committerIndex: number;
-      epoch: bigint;
-      removedSelf: boolean;
-    }>;
-  };
-  /**
-   * A commit from another member was applied; the group is now at `epoch`.
-   */
-  class Commit_ extends UniffiEnum implements Commit__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'ProcessedMessage';
-    readonly tag = ProcessedMessage_Tags.Commit;
-    readonly inner: Readonly<{
-      committerIndex: number;
-      epoch: bigint;
-      removedSelf: boolean;
-    }>;
-    constructor(inner: {
-      committerIndex: number;
-      epoch: bigint;
-      removedSelf: boolean;
-    }) {
-      super('ProcessedMessage', 'Commit');
-
-      this.inner = Object.freeze(inner);
-    }
-    static new(inner: {
-      committerIndex: number;
-      epoch: bigint;
-      removedSelf: boolean;
-    }): Commit_ {
-      return new Commit_(inner);
-    }
-
-    static instanceOf(obj: any): obj is Commit_ {
-      return obj.tag === ProcessedMessage_Tags.Commit;
-    }
-  }
-
-  type Proposal__interface = {
-    tag: ProcessedMessage_Tags.Proposal;
-    inner: Readonly<{ senderIndex?: number }>;
-  };
-  /**
-   * A proposal was received and cached; it takes effect with the next
-   * commit.
-   */
-  class Proposal_ extends UniffiEnum implements Proposal__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'ProcessedMessage';
-    readonly tag = ProcessedMessage_Tags.Proposal;
-    readonly inner: Readonly<{ senderIndex?: number }>;
-    constructor(inner: { senderIndex?: number }) {
-      super('ProcessedMessage', 'Proposal');
-
-      this.inner = Object.freeze(inner);
-    }
-    static new(inner: { senderIndex?: number }): Proposal_ {
-      return new Proposal_(inner);
-    }
-
-    static instanceOf(obj: any): obj is Proposal_ {
-      return obj.tag === ProcessedMessage_Tags.Proposal;
-    }
-  }
-
-  type Other__interface = {
-    tag: ProcessedMessage_Tags.Other;
-  };
-  /**
-   * Any other valid message (Welcome, KeyPackage, GroupInfo) that carries
-   * nothing for this group.
-   */
-  class Other_ extends UniffiEnum implements Other__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'ProcessedMessage';
-    readonly tag = ProcessedMessage_Tags.Other;
-    constructor() {
-      super('ProcessedMessage', 'Other');
-    }
-
-    static new(): Other_ {
-      return new Other_();
-    }
-
-    static instanceOf(obj: any): obj is Other_ {
-      return obj.tag === ProcessedMessage_Tags.Other;
-    }
-  }
-
-  function instanceOf(obj: any): obj is ProcessedMessage {
-    return obj[uniffiTypeNameSymbol] === 'ProcessedMessage';
-  }
-
-  return Object.freeze({
-    instanceOf,
-    Application: Application_,
-    Commit: Commit_,
-    Proposal: Proposal_,
-    Other: Other_,
-  });
-})();
-/**
- * What a processed incoming message turned out to be.
- */
-export type ProcessedMessage = InstanceType<
-  (typeof ProcessedMessage)['Application' | 'Commit' | 'Proposal' | 'Other']
->;
-
-// FfiConverter for enum ProcessedMessage
-const FfiConverterTypeProcessedMessage = (() => {
-  type TypeName = ProcessedMessage;
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: UniffiCursor): TypeName {
-      switch (c.readI32()) {
-        case 1:
-          return new ProcessedMessage.Application({
-            sender: FfiConverterTypeMember.readFromCursor(c),
-            data: FfiConverterArrayBuffer.readFromCursor(c),
-            authenticatedData: FfiConverterArrayBuffer.readFromCursor(c),
-          });
-        case 2:
-          return new ProcessedMessage.Commit({
-            committerIndex: FfiConverterUInt32.readFromCursor(c),
-            epoch: FfiConverterUInt64.readFromCursor(c),
-            removedSelf: FfiConverterBool.readFromCursor(c),
-          });
-        case 3:
-          return new ProcessedMessage.Proposal({
-            senderIndex: FfiConverterOptionalUInt32.readFromCursor(c),
-          });
-        case 4:
-          return new ProcessedMessage.Other();
-        default:
-          throw new UniffiInternalError.UnexpectedEnumCase();
-      }
-    }
-    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
-      switch (value.tag) {
-        case ProcessedMessage_Tags.Application: {
-          c.writeI32(1);
-          const inner = value.inner;
-          FfiConverterTypeMember.writeIntoCursor(inner.sender, c);
-          FfiConverterArrayBuffer.writeIntoCursor(inner.data, c);
-          FfiConverterArrayBuffer.writeIntoCursor(inner.authenticatedData, c);
-          return;
-        }
-        case ProcessedMessage_Tags.Commit: {
-          c.writeI32(2);
-          const inner = value.inner;
-          FfiConverterUInt32.writeIntoCursor(inner.committerIndex, c);
-          FfiConverterUInt64.writeIntoCursor(inner.epoch, c);
-          FfiConverterBool.writeIntoCursor(inner.removedSelf, c);
-          return;
-        }
-        case ProcessedMessage_Tags.Proposal: {
-          c.writeI32(3);
-          const inner = value.inner;
-          FfiConverterOptionalUInt32.writeIntoCursor(inner.senderIndex, c);
-          return;
-        }
-        case ProcessedMessage_Tags.Other: {
-          c.writeI32(4);
-          return;
-        }
-        default:
-          // Throwing from here means that ProcessedMessage_Tags hasn't matched an ordinal.
-          throw new UniffiInternalError.UnexpectedEnumCase();
-      }
-    }
-    allocationSize(value: TypeName): number {
-      switch (value.tag) {
-        case ProcessedMessage_Tags.Application: {
-          const inner = value.inner;
-          let size = 4;
-          size += FfiConverterTypeMember.allocationSize(inner.sender);
-          size += FfiConverterArrayBuffer.allocationSize(inner.data);
-          size += FfiConverterArrayBuffer.allocationSize(
-            inner.authenticatedData
-          );
-          return size;
-        }
-        case ProcessedMessage_Tags.Commit: {
-          const inner = value.inner;
-          let size = 4;
-          size += FfiConverterUInt32.allocationSize(inner.committerIndex);
-          size += FfiConverterUInt64.allocationSize(inner.epoch);
-          size += FfiConverterBool.allocationSize(inner.removedSelf);
-          return size;
-        }
-        case ProcessedMessage_Tags.Proposal: {
-          const inner = value.inner;
-          let size = 4;
-          size += FfiConverterOptionalUInt32.allocationSize(inner.senderIndex);
-          return size;
-        }
-        case ProcessedMessage_Tags.Other: {
-          return 4;
-        }
-        default:
-          throw new UniffiInternalError.UnexpectedEnumCase();
-      }
-    }
-  }
-  return new FFIConverter();
-})();
-
-/**
- * A processed incoming message and the group's new state.
- */
-export type ProcessOutput = {
-  message: ProcessedMessage;
-  /**
-   * The group's new state. Save it together with what you keep from
-   * `message` (e.g. the decrypted text).
-   */
-  groupState: ArrayBuffer;
-};
-
-/**
- * Generated factory for {@link ProcessOutput} record objects.
- */
-export const ProcessOutput = (() => {
-  const defaults = () => ({});
-  const create = (() => {
-    return uniffiCreateRecord<ProcessOutput, ReturnType<typeof defaults>>(
-      defaults
-    );
-  })();
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<ProcessOutput>,
-  });
-})();
-
-const FfiConverterTypeProcessOutput = (() => {
-  type TypeName = ProcessOutput;
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: UniffiCursor): TypeName {
-      return {
-        message: FfiConverterTypeProcessedMessage.readFromCursor(c),
-        groupState: FfiConverterArrayBuffer.readFromCursor(c),
-      };
-    }
-    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
-      FfiConverterTypeProcessedMessage.writeIntoCursor(value.message, c);
-      FfiConverterArrayBuffer.writeIntoCursor(value.groupState, c);
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterTypeProcessedMessage.allocationSize(value.message) +
-        FfiConverterArrayBuffer.allocationSize(value.groupState)
-      );
-    }
-  }
-  return new FFIConverter();
-})();
-
-/**
- * A proposal and the group's new state.
- */
-export type ProposalOutput = {
-  /**
-   * The proposal, to be sent to the group.
-   */
-  proposal: ArrayBuffer;
-  groupState: ArrayBuffer;
-};
-
-/**
- * Generated factory for {@link ProposalOutput} record objects.
- */
-export const ProposalOutput = (() => {
-  const defaults = () => ({});
-  const create = (() => {
-    return uniffiCreateRecord<ProposalOutput, ReturnType<typeof defaults>>(
-      defaults
-    );
-  })();
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<ProposalOutput>,
-  });
-})();
-
-const FfiConverterTypeProposalOutput = (() => {
-  type TypeName = ProposalOutput;
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: UniffiCursor): TypeName {
-      return {
-        proposal: FfiConverterArrayBuffer.readFromCursor(c),
-        groupState: FfiConverterArrayBuffer.readFromCursor(c),
-      };
-    }
-    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
-      FfiConverterArrayBuffer.writeIntoCursor(value.proposal, c);
-      FfiConverterArrayBuffer.writeIntoCursor(value.groupState, c);
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterArrayBuffer.allocationSize(value.proposal) +
-        FfiConverterArrayBuffer.allocationSize(value.groupState)
+        FfiConverterOptionalBytes.allocationSize(value.ratchetTree) +
+        FfiConverterOptionalUInt32.allocationSize(value.removeIndex) +
+        FfiConverterOptionalBytes.allocationSize(value.authenticatedData) +
+        FfiConverterSequenceBytes.allocationSize(value.externalPsks)
       );
     }
   }
@@ -913,6 +971,7 @@ export enum MlsError_Tags {
   GroupNotFound = 'GroupNotFound',
   InvalidState = 'InvalidState',
   Protocol = 'Protocol',
+  Rejected = 'Rejected',
 }
 /**
  * Errors surfaced to JavaScript as typed exceptions.
@@ -1101,6 +1160,43 @@ export const MlsError = (() => {
     }
   }
 
+  type Rejected__interface = {
+    tag: MlsError_Tags.Rejected;
+    inner: Readonly<{ message: string }>;
+  };
+  /**
+   * An app callback (proposal approval or credential validation) threw,
+   * or rejected what it was asked about.
+   */
+  class Rejected_ extends UniffiError implements Rejected__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'MlsError';
+    readonly tag = MlsError_Tags.Rejected;
+    readonly inner: Readonly<{ message: string }>;
+    constructor(inner: { message: string }) {
+      super('MlsError', 'Rejected');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { message: string }): Rejected_ {
+      return new Rejected_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Rejected_ {
+      return obj.tag === MlsError_Tags.Rejected;
+    }
+    static hasInner(obj: any): obj is Rejected_ {
+      return Rejected_.instanceOf(obj);
+    }
+
+    static getInner(obj: Rejected_): Readonly<{ message: string }> {
+      return obj.inner;
+    }
+  }
+
   function instanceOf(obj: any): obj is MlsError {
     return obj[uniffiTypeNameSymbol] === 'MlsError';
   }
@@ -1112,6 +1208,7 @@ export const MlsError = (() => {
     GroupNotFound: GroupNotFound_,
     InvalidState: InvalidState_,
     Protocol: Protocol_,
+    Rejected: Rejected_,
   });
 })();
 /**
@@ -1127,7 +1224,8 @@ export type MlsError = InstanceType<
     | 'UnsupportedCipherSuite'
     | 'GroupNotFound'
     | 'InvalidState'
-    | 'Protocol']
+    | 'Protocol'
+    | 'Rejected']
 >;
 
 // FfiConverter for enum MlsError
@@ -1152,6 +1250,10 @@ const FfiConverterTypeMlsError = (() => {
           });
         case 5:
           return new MlsError.Protocol({
+            message: FfiConverterString.readFromCursor(c),
+          });
+        case 6:
+          return new MlsError.Rejected({
             message: FfiConverterString.readFromCursor(c),
           });
         default:
@@ -1184,6 +1286,12 @@ const FfiConverterTypeMlsError = (() => {
         }
         case MlsError_Tags.Protocol: {
           c.writeI32(5);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.message, c);
+          return;
+        }
+        case MlsError_Tags.Rejected: {
+          c.writeI32(6);
           const inner = value.inner;
           FfiConverterString.writeIntoCursor(inner.message, c);
           return;
@@ -1222,9 +1330,1411 @@ const FfiConverterTypeMlsError = (() => {
           size += FfiConverterString.allocationSize(inner.message);
           return size;
         }
+        case MlsError_Tags.Rejected: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.message);
+          return size;
+        }
         default:
           throw new UniffiInternalError.UnexpectedEnumCase();
       }
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * A group created from another one (branch or reinit), and the messages
+ * for its other members.
+ */
+export type NewGroupOutput = {
+  group: MlsGroupLike;
+  /**
+   * For the other members of the new group.
+   */
+  welcome?: ArrayBuffer;
+  /**
+   * Present when the ratchet tree extension is disabled.
+   */
+  ratchetTree?: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link NewGroupOutput} record objects.
+ */
+export const NewGroupOutput = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<NewGroupOutput, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<NewGroupOutput>,
+  });
+})();
+
+const FfiConverterTypeNewGroupOutput = (() => {
+  type TypeName = NewGroupOutput;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        group: FfiConverterTypeMlsGroup.readFromCursor(c),
+        welcome: FfiConverterOptionalBytes.readFromCursor(c),
+        ratchetTree: FfiConverterOptionalBytes.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterTypeMlsGroup.writeIntoCursor(value.group, c);
+      FfiConverterOptionalBytes.writeIntoCursor(value.welcome, c);
+      FfiConverterOptionalBytes.writeIntoCursor(value.ratchetTree, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeMlsGroup.allocationSize(value.group) +
+        FfiConverterOptionalBytes.allocationSize(value.welcome) +
+        FfiConverterOptionalBytes.allocationSize(value.ratchetTree)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * A member of a group.
+ */
+export type Member = {
+  /**
+   * Leaf index of the member. Stable for as long as the member stays in
+   * the group.
+   */
+  index: number;
+  /**
+   * The member's identity: the identifier of a basic credential, or for
+   * X.509 the leaf certificate's common name (UTF-8), or its DER-encoded
+   * subject when it has no common name.
+   */
+  identity: ArrayBuffer;
+  /**
+   * The member's signature public key.
+   */
+  signatureKey: ArrayBuffer;
+  credential: Credential;
+  /**
+   * The member's leaf node extensions.
+   */
+  extensions: Array<Extension>;
+};
+
+/**
+ * Generated factory for {@link Member} record objects.
+ */
+export const Member = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<Member, ReturnType<typeof defaults>>(defaults);
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<Member>,
+  });
+})();
+
+const FfiConverterTypeMember = (() => {
+  type TypeName = Member;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        index: FfiConverterUInt32.readFromCursor(c),
+        identity: FfiConverterArrayBuffer.readFromCursor(c),
+        signatureKey: FfiConverterArrayBuffer.readFromCursor(c),
+        credential: FfiConverterTypeCredential.readFromCursor(c),
+        extensions: FfiConverterSequenceTypeExtension.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterUInt32.writeIntoCursor(value.index, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.identity, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.signatureKey, c);
+      FfiConverterTypeCredential.writeIntoCursor(value.credential, c);
+      FfiConverterSequenceTypeExtension.writeIntoCursor(value.extensions, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterUInt32.allocationSize(value.index) +
+        FfiConverterArrayBuffer.allocationSize(value.identity) +
+        FfiConverterArrayBuffer.allocationSize(value.signatureKey) +
+        FfiConverterTypeCredential.allocationSize(value.credential) +
+        FfiConverterSequenceTypeExtension.allocationSize(value.extensions)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * The parameters of a reinitialized group.
+ */
+export type ReinitInfo = {
+  groupId: ArrayBuffer;
+  cipherSuite: number;
+  extensions: Array<Extension>;
+};
+
+/**
+ * Generated factory for {@link ReinitInfo} record objects.
+ */
+export const ReinitInfo = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<ReinitInfo, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<ReinitInfo>,
+  });
+})();
+
+const FfiConverterTypeReinitInfo = (() => {
+  type TypeName = ReinitInfo;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        groupId: FfiConverterArrayBuffer.readFromCursor(c),
+        cipherSuite: FfiConverterUInt16.readFromCursor(c),
+        extensions: FfiConverterSequenceTypeExtension.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterArrayBuffer.writeIntoCursor(value.groupId, c);
+      FfiConverterUInt16.writeIntoCursor(value.cipherSuite, c);
+      FfiConverterSequenceTypeExtension.writeIntoCursor(value.extensions, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterArrayBuffer.allocationSize(value.groupId) +
+        FfiConverterUInt16.allocationSize(value.cipherSuite) +
+        FfiConverterSequenceTypeExtension.allocationSize(value.extensions)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * The result of merging this client's pending commit.
+ */
+export type MergeOutput = {
+  /**
+   * The group's new epoch.
+   */
+  epoch: bigint;
+  groupState: ArrayBuffer;
+  /**
+   * Set when the commit reinitialized the group.
+   */
+  reinit?: ReinitInfo;
+};
+
+/**
+ * Generated factory for {@link MergeOutput} record objects.
+ */
+export const MergeOutput = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<MergeOutput, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<MergeOutput>,
+  });
+})();
+
+const FfiConverterTypeMergeOutput = (() => {
+  type TypeName = MergeOutput;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        epoch: FfiConverterUInt64.readFromCursor(c),
+        groupState: FfiConverterArrayBuffer.readFromCursor(c),
+        reinit: FfiConverterOptionalTypeReinitInfo.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterUInt64.writeIntoCursor(value.epoch, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.groupState, c);
+      FfiConverterOptionalTypeReinitInfo.writeIntoCursor(value.reinit, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterUInt64.allocationSize(value.epoch) +
+        FfiConverterArrayBuffer.allocationSize(value.groupState) +
+        FfiConverterOptionalTypeReinitInfo.allocationSize(value.reinit)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+// Enum: ProposalSender
+export enum ProposalSender_Tags {
+  Member = 'Member',
+  External = 'External',
+  NewMember = 'NewMember',
+}
+/**
+ * Who sent a proposal.
+ */
+export const ProposalSender = (() => {
+  type Member__interface = {
+    tag: ProposalSender_Tags.Member;
+    inner: Readonly<{ index: number }>;
+  };
+  class Member_ extends UniffiEnum implements Member__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ProposalSender';
+    readonly tag = ProposalSender_Tags.Member;
+    readonly inner: Readonly<{ index: number }>;
+    constructor(inner: { index: number }) {
+      super('ProposalSender', 'Member');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { index: number }): Member_ {
+      return new Member_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Member_ {
+      return obj.tag === ProposalSender_Tags.Member;
+    }
+  }
+
+  type External__interface = {
+    tag: ProposalSender_Tags.External;
+    inner: Readonly<{ index: number }>;
+  };
+  /**
+   * A sender listed in the group's external senders extension.
+   */
+  class External_ extends UniffiEnum implements External__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ProposalSender';
+    readonly tag = ProposalSender_Tags.External;
+    readonly inner: Readonly<{ index: number }>;
+    constructor(inner: { index: number }) {
+      super('ProposalSender', 'External');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { index: number }): External_ {
+      return new External_(inner);
+    }
+
+    static instanceOf(obj: any): obj is External_ {
+      return obj.tag === ProposalSender_Tags.External;
+    }
+  }
+
+  type NewMember__interface = {
+    tag: ProposalSender_Tags.NewMember;
+  };
+  /**
+   * A client joining by external commit, or asking to be added.
+   */
+  class NewMember_ extends UniffiEnum implements NewMember__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ProposalSender';
+    readonly tag = ProposalSender_Tags.NewMember;
+    constructor() {
+      super('ProposalSender', 'NewMember');
+    }
+
+    static new(): NewMember_ {
+      return new NewMember_();
+    }
+
+    static instanceOf(obj: any): obj is NewMember_ {
+      return obj.tag === ProposalSender_Tags.NewMember;
+    }
+  }
+
+  function instanceOf(obj: any): obj is ProposalSender {
+    return obj[uniffiTypeNameSymbol] === 'ProposalSender';
+  }
+
+  return Object.freeze({
+    instanceOf,
+    Member: Member_,
+    External: External_,
+    NewMember: NewMember_,
+  });
+})();
+/**
+ * Who sent a proposal.
+ */
+export type ProposalSender = InstanceType<
+  (typeof ProposalSender)['Member' | 'External' | 'NewMember']
+>;
+
+// FfiConverter for enum ProposalSender
+const FfiConverterTypeProposalSender = (() => {
+  type TypeName = ProposalSender;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      switch (c.readI32()) {
+        case 1:
+          return new ProposalSender.Member({
+            index: FfiConverterUInt32.readFromCursor(c),
+          });
+        case 2:
+          return new ProposalSender.External({
+            index: FfiConverterUInt32.readFromCursor(c),
+          });
+        case 3:
+          return new ProposalSender.NewMember();
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      switch (value.tag) {
+        case ProposalSender_Tags.Member: {
+          c.writeI32(1);
+          const inner = value.inner;
+          FfiConverterUInt32.writeIntoCursor(inner.index, c);
+          return;
+        }
+        case ProposalSender_Tags.External: {
+          c.writeI32(2);
+          const inner = value.inner;
+          FfiConverterUInt32.writeIntoCursor(inner.index, c);
+          return;
+        }
+        case ProposalSender_Tags.NewMember: {
+          c.writeI32(3);
+          return;
+        }
+        default:
+          // Throwing from here means that ProposalSender_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case ProposalSender_Tags.Member: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterUInt32.allocationSize(inner.index);
+          return size;
+        }
+        case ProposalSender_Tags.External: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterUInt32.allocationSize(inner.index);
+          return size;
+        }
+        case ProposalSender_Tags.NewMember: {
+          return 4;
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * A member being added (from its key package) or a member's new leaf.
+ */
+export type MemberInfo = {
+  identity: ArrayBuffer;
+  signatureKey: ArrayBuffer;
+  credential: Credential;
+  extensions: Array<Extension>;
+};
+
+/**
+ * Generated factory for {@link MemberInfo} record objects.
+ */
+export const MemberInfo = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<MemberInfo, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<MemberInfo>,
+  });
+})();
+
+const FfiConverterTypeMemberInfo = (() => {
+  type TypeName = MemberInfo;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        identity: FfiConverterArrayBuffer.readFromCursor(c),
+        signatureKey: FfiConverterArrayBuffer.readFromCursor(c),
+        credential: FfiConverterTypeCredential.readFromCursor(c),
+        extensions: FfiConverterSequenceTypeExtension.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterArrayBuffer.writeIntoCursor(value.identity, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.signatureKey, c);
+      FfiConverterTypeCredential.writeIntoCursor(value.credential, c);
+      FfiConverterSequenceTypeExtension.writeIntoCursor(value.extensions, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterArrayBuffer.allocationSize(value.identity) +
+        FfiConverterArrayBuffer.allocationSize(value.signatureKey) +
+        FfiConverterTypeCredential.allocationSize(value.credential) +
+        FfiConverterSequenceTypeExtension.allocationSize(value.extensions)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+// Enum: Proposal
+export enum Proposal_Tags {
+  Add = 'Add',
+  Update = 'Update',
+  Remove = 'Remove',
+  ExternalPsk = 'ExternalPsk',
+  ResumptionPsk = 'ResumptionPsk',
+  Reinit = 'Reinit',
+  ExternalInit = 'ExternalInit',
+  GroupContextExtensions = 'GroupContextExtensions',
+  Custom = 'Custom',
+}
+/**
+ * What a proposal does.
+ */
+export const Proposal = (() => {
+  type Add__interface = {
+    tag: Proposal_Tags.Add;
+    inner: Readonly<{ member: MemberInfo }>;
+  };
+  class Add_ extends UniffiEnum implements Add__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Proposal';
+    readonly tag = Proposal_Tags.Add;
+    readonly inner: Readonly<{ member: MemberInfo }>;
+    constructor(inner: { member: MemberInfo }) {
+      super('Proposal', 'Add');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { member: MemberInfo }): Add_ {
+      return new Add_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Add_ {
+      return obj.tag === Proposal_Tags.Add;
+    }
+  }
+
+  type Update__interface = {
+    tag: Proposal_Tags.Update;
+    inner: Readonly<{ member: MemberInfo }>;
+  };
+  /**
+   * The sender replaces its own leaf (new keys, credential or extensions).
+   */
+  class Update_ extends UniffiEnum implements Update__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Proposal';
+    readonly tag = Proposal_Tags.Update;
+    readonly inner: Readonly<{ member: MemberInfo }>;
+    constructor(inner: { member: MemberInfo }) {
+      super('Proposal', 'Update');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { member: MemberInfo }): Update_ {
+      return new Update_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Update_ {
+      return obj.tag === Proposal_Tags.Update;
+    }
+  }
+
+  type Remove__interface = {
+    tag: Proposal_Tags.Remove;
+    inner: Readonly<{ index: number }>;
+  };
+  class Remove_ extends UniffiEnum implements Remove__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Proposal';
+    readonly tag = Proposal_Tags.Remove;
+    readonly inner: Readonly<{ index: number }>;
+    constructor(inner: { index: number }) {
+      super('Proposal', 'Remove');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { index: number }): Remove_ {
+      return new Remove_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Remove_ {
+      return obj.tag === Proposal_Tags.Remove;
+    }
+  }
+
+  type ExternalPsk__interface = {
+    tag: Proposal_Tags.ExternalPsk;
+    inner: Readonly<{ id: ArrayBuffer }>;
+  };
+  class ExternalPsk_ extends UniffiEnum implements ExternalPsk__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Proposal';
+    readonly tag = Proposal_Tags.ExternalPsk;
+    readonly inner: Readonly<{ id: ArrayBuffer }>;
+    constructor(inner: { id: ArrayBuffer }) {
+      super('Proposal', 'ExternalPsk');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { id: ArrayBuffer }): ExternalPsk_ {
+      return new ExternalPsk_(inner);
+    }
+
+    static instanceOf(obj: any): obj is ExternalPsk_ {
+      return obj.tag === Proposal_Tags.ExternalPsk;
+    }
+  }
+
+  type ResumptionPsk__interface = {
+    tag: Proposal_Tags.ResumptionPsk;
+    inner: Readonly<{ groupId: ArrayBuffer; epoch: bigint }>;
+  };
+  class ResumptionPsk_ extends UniffiEnum implements ResumptionPsk__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Proposal';
+    readonly tag = Proposal_Tags.ResumptionPsk;
+    readonly inner: Readonly<{ groupId: ArrayBuffer; epoch: bigint }>;
+    constructor(inner: { groupId: ArrayBuffer; epoch: bigint }) {
+      super('Proposal', 'ResumptionPsk');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { groupId: ArrayBuffer; epoch: bigint }): ResumptionPsk_ {
+      return new ResumptionPsk_(inner);
+    }
+
+    static instanceOf(obj: any): obj is ResumptionPsk_ {
+      return obj.tag === Proposal_Tags.ResumptionPsk;
+    }
+  }
+
+  type Reinit__interface = {
+    tag: Proposal_Tags.Reinit;
+    inner: Readonly<{ reinit: ReinitInfo }>;
+  };
+  class Reinit_ extends UniffiEnum implements Reinit__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Proposal';
+    readonly tag = Proposal_Tags.Reinit;
+    readonly inner: Readonly<{ reinit: ReinitInfo }>;
+    constructor(inner: { reinit: ReinitInfo }) {
+      super('Proposal', 'Reinit');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { reinit: ReinitInfo }): Reinit_ {
+      return new Reinit_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Reinit_ {
+      return obj.tag === Proposal_Tags.Reinit;
+    }
+  }
+
+  type ExternalInit__interface = {
+    tag: Proposal_Tags.ExternalInit;
+  };
+  /**
+   * Part of an external join.
+   */
+  class ExternalInit_ extends UniffiEnum implements ExternalInit__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Proposal';
+    readonly tag = Proposal_Tags.ExternalInit;
+    constructor() {
+      super('Proposal', 'ExternalInit');
+    }
+
+    static new(): ExternalInit_ {
+      return new ExternalInit_();
+    }
+
+    static instanceOf(obj: any): obj is ExternalInit_ {
+      return obj.tag === Proposal_Tags.ExternalInit;
+    }
+  }
+
+  type GroupContextExtensions__interface = {
+    tag: Proposal_Tags.GroupContextExtensions;
+    inner: Readonly<{ extensions: Array<Extension> }>;
+  };
+  /**
+   * Replaces all group context extensions.
+   */
+  class GroupContextExtensions_
+    extends UniffiEnum
+    implements GroupContextExtensions__interface
+  {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Proposal';
+    readonly tag = Proposal_Tags.GroupContextExtensions;
+    readonly inner: Readonly<{ extensions: Array<Extension> }>;
+    constructor(inner: { extensions: Array<Extension> }) {
+      super('Proposal', 'GroupContextExtensions');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: {
+      extensions: Array<Extension>;
+    }): GroupContextExtensions_ {
+      return new GroupContextExtensions_(inner);
+    }
+
+    static instanceOf(obj: any): obj is GroupContextExtensions_ {
+      return obj.tag === Proposal_Tags.GroupContextExtensions;
+    }
+  }
+
+  type Custom__interface = {
+    tag: Proposal_Tags.Custom;
+    inner: Readonly<{ proposal: CustomProposal }>;
+  };
+  class Custom_ extends UniffiEnum implements Custom__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'Proposal';
+    readonly tag = Proposal_Tags.Custom;
+    readonly inner: Readonly<{ proposal: CustomProposal }>;
+    constructor(inner: { proposal: CustomProposal }) {
+      super('Proposal', 'Custom');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { proposal: CustomProposal }): Custom_ {
+      return new Custom_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Custom_ {
+      return obj.tag === Proposal_Tags.Custom;
+    }
+  }
+
+  function instanceOf(obj: any): obj is Proposal {
+    return obj[uniffiTypeNameSymbol] === 'Proposal';
+  }
+
+  return Object.freeze({
+    instanceOf,
+    Add: Add_,
+    Update: Update_,
+    Remove: Remove_,
+    ExternalPsk: ExternalPsk_,
+    ResumptionPsk: ResumptionPsk_,
+    Reinit: Reinit_,
+    ExternalInit: ExternalInit_,
+    GroupContextExtensions: GroupContextExtensions_,
+    Custom: Custom_,
+  });
+})();
+/**
+ * What a proposal does.
+ */
+export type Proposal = InstanceType<
+  (typeof Proposal)[
+    | 'Add'
+    | 'Update'
+    | 'Remove'
+    | 'ExternalPsk'
+    | 'ResumptionPsk'
+    | 'Reinit'
+    | 'ExternalInit'
+    | 'GroupContextExtensions'
+    | 'Custom']
+>;
+
+// FfiConverter for enum Proposal
+const FfiConverterTypeProposal = (() => {
+  type TypeName = Proposal;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      switch (c.readI32()) {
+        case 1:
+          return new Proposal.Add({
+            member: FfiConverterTypeMemberInfo.readFromCursor(c),
+          });
+        case 2:
+          return new Proposal.Update({
+            member: FfiConverterTypeMemberInfo.readFromCursor(c),
+          });
+        case 3:
+          return new Proposal.Remove({
+            index: FfiConverterUInt32.readFromCursor(c),
+          });
+        case 4:
+          return new Proposal.ExternalPsk({
+            id: FfiConverterArrayBuffer.readFromCursor(c),
+          });
+        case 5:
+          return new Proposal.ResumptionPsk({
+            groupId: FfiConverterArrayBuffer.readFromCursor(c),
+            epoch: FfiConverterUInt64.readFromCursor(c),
+          });
+        case 6:
+          return new Proposal.Reinit({
+            reinit: FfiConverterTypeReinitInfo.readFromCursor(c),
+          });
+        case 7:
+          return new Proposal.ExternalInit();
+        case 8:
+          return new Proposal.GroupContextExtensions({
+            extensions: FfiConverterSequenceTypeExtension.readFromCursor(c),
+          });
+        case 9:
+          return new Proposal.Custom({
+            proposal: FfiConverterTypeCustomProposal.readFromCursor(c),
+          });
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      switch (value.tag) {
+        case Proposal_Tags.Add: {
+          c.writeI32(1);
+          const inner = value.inner;
+          FfiConverterTypeMemberInfo.writeIntoCursor(inner.member, c);
+          return;
+        }
+        case Proposal_Tags.Update: {
+          c.writeI32(2);
+          const inner = value.inner;
+          FfiConverterTypeMemberInfo.writeIntoCursor(inner.member, c);
+          return;
+        }
+        case Proposal_Tags.Remove: {
+          c.writeI32(3);
+          const inner = value.inner;
+          FfiConverterUInt32.writeIntoCursor(inner.index, c);
+          return;
+        }
+        case Proposal_Tags.ExternalPsk: {
+          c.writeI32(4);
+          const inner = value.inner;
+          FfiConverterArrayBuffer.writeIntoCursor(inner.id, c);
+          return;
+        }
+        case Proposal_Tags.ResumptionPsk: {
+          c.writeI32(5);
+          const inner = value.inner;
+          FfiConverterArrayBuffer.writeIntoCursor(inner.groupId, c);
+          FfiConverterUInt64.writeIntoCursor(inner.epoch, c);
+          return;
+        }
+        case Proposal_Tags.Reinit: {
+          c.writeI32(6);
+          const inner = value.inner;
+          FfiConverterTypeReinitInfo.writeIntoCursor(inner.reinit, c);
+          return;
+        }
+        case Proposal_Tags.ExternalInit: {
+          c.writeI32(7);
+          return;
+        }
+        case Proposal_Tags.GroupContextExtensions: {
+          c.writeI32(8);
+          const inner = value.inner;
+          FfiConverterSequenceTypeExtension.writeIntoCursor(
+            inner.extensions,
+            c
+          );
+          return;
+        }
+        case Proposal_Tags.Custom: {
+          c.writeI32(9);
+          const inner = value.inner;
+          FfiConverterTypeCustomProposal.writeIntoCursor(inner.proposal, c);
+          return;
+        }
+        default:
+          // Throwing from here means that Proposal_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case Proposal_Tags.Add: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterTypeMemberInfo.allocationSize(inner.member);
+          return size;
+        }
+        case Proposal_Tags.Update: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterTypeMemberInfo.allocationSize(inner.member);
+          return size;
+        }
+        case Proposal_Tags.Remove: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterUInt32.allocationSize(inner.index);
+          return size;
+        }
+        case Proposal_Tags.ExternalPsk: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterArrayBuffer.allocationSize(inner.id);
+          return size;
+        }
+        case Proposal_Tags.ResumptionPsk: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterArrayBuffer.allocationSize(inner.groupId);
+          size += FfiConverterUInt64.allocationSize(inner.epoch);
+          return size;
+        }
+        case Proposal_Tags.Reinit: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterTypeReinitInfo.allocationSize(inner.reinit);
+          return size;
+        }
+        case Proposal_Tags.ExternalInit: {
+          return 4;
+        }
+        case Proposal_Tags.GroupContextExtensions: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterSequenceTypeExtension.allocationSize(
+            inner.extensions
+          );
+          return size;
+        }
+        case Proposal_Tags.Custom: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterTypeCustomProposal.allocationSize(inner.proposal);
+          return size;
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+  }
+  return new FFIConverter();
+})();
+
+// Enum: ProcessedMessage
+export enum ProcessedMessage_Tags {
+  Application = 'Application',
+  Commit = 'Commit',
+  Proposal = 'Proposal',
+  Other = 'Other',
+}
+/**
+ * What a processed incoming message turned out to be.
+ */
+export const ProcessedMessage = (() => {
+  type Application__interface = {
+    tag: ProcessedMessage_Tags.Application;
+    inner: Readonly<{
+      sender: Member;
+      data: ArrayBuffer;
+      authenticatedData: ArrayBuffer;
+    }>;
+  };
+  /**
+   * A decrypted application message.
+   */
+  class Application_ extends UniffiEnum implements Application__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ProcessedMessage';
+    readonly tag = ProcessedMessage_Tags.Application;
+    readonly inner: Readonly<{
+      sender: Member;
+      data: ArrayBuffer;
+      authenticatedData: ArrayBuffer;
+    }>;
+    constructor(inner: {
+      sender: Member;
+      data: ArrayBuffer;
+      authenticatedData: ArrayBuffer;
+    }) {
+      super('ProcessedMessage', 'Application');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: {
+      sender: Member;
+      data: ArrayBuffer;
+      authenticatedData: ArrayBuffer;
+    }): Application_ {
+      return new Application_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Application_ {
+      return obj.tag === ProcessedMessage_Tags.Application;
+    }
+  }
+
+  type Commit__interface = {
+    tag: ProcessedMessage_Tags.Commit;
+    inner: Readonly<{
+      committerIndex: number;
+      epoch: bigint;
+      removedSelf: boolean;
+      external: boolean;
+      reinit?: ReinitInfo;
+    }>;
+  };
+  /**
+   * A commit from another member was applied; the group is now at `epoch`.
+   */
+  class Commit_ extends UniffiEnum implements Commit__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ProcessedMessage';
+    readonly tag = ProcessedMessage_Tags.Commit;
+    readonly inner: Readonly<{
+      committerIndex: number;
+      epoch: bigint;
+      removedSelf: boolean;
+      external: boolean;
+      reinit?: ReinitInfo;
+    }>;
+    constructor(inner: {
+      committerIndex: number;
+      epoch: bigint;
+      removedSelf: boolean;
+      external: boolean;
+      reinit?: ReinitInfo;
+    }) {
+      super('ProcessedMessage', 'Commit');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: {
+      committerIndex: number;
+      epoch: bigint;
+      removedSelf: boolean;
+      external: boolean;
+      reinit?: ReinitInfo;
+    }): Commit_ {
+      return new Commit_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Commit_ {
+      return obj.tag === ProcessedMessage_Tags.Commit;
+    }
+  }
+
+  type Proposal__interface = {
+    tag: ProcessedMessage_Tags.Proposal;
+    inner: Readonly<{ sender: ProposalSender; proposal: Proposal }>;
+  };
+  /**
+   * A proposal was received and cached; it takes effect with the next
+   * commit.
+   */
+  class Proposal_ extends UniffiEnum implements Proposal__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ProcessedMessage';
+    readonly tag = ProcessedMessage_Tags.Proposal;
+    readonly inner: Readonly<{ sender: ProposalSender; proposal: Proposal }>;
+    constructor(inner: { sender: ProposalSender; proposal: Proposal }) {
+      super('ProcessedMessage', 'Proposal');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: {
+      sender: ProposalSender;
+      proposal: Proposal;
+    }): Proposal_ {
+      return new Proposal_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Proposal_ {
+      return obj.tag === ProcessedMessage_Tags.Proposal;
+    }
+  }
+
+  type Other__interface = {
+    tag: ProcessedMessage_Tags.Other;
+  };
+  /**
+   * Any other valid message (Welcome, KeyPackage, GroupInfo) that carries
+   * nothing for this group.
+   */
+  class Other_ extends UniffiEnum implements Other__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ProcessedMessage';
+    readonly tag = ProcessedMessage_Tags.Other;
+    constructor() {
+      super('ProcessedMessage', 'Other');
+    }
+
+    static new(): Other_ {
+      return new Other_();
+    }
+
+    static instanceOf(obj: any): obj is Other_ {
+      return obj.tag === ProcessedMessage_Tags.Other;
+    }
+  }
+
+  function instanceOf(obj: any): obj is ProcessedMessage {
+    return obj[uniffiTypeNameSymbol] === 'ProcessedMessage';
+  }
+
+  return Object.freeze({
+    instanceOf,
+    Application: Application_,
+    Commit: Commit_,
+    Proposal: Proposal_,
+    Other: Other_,
+  });
+})();
+/**
+ * What a processed incoming message turned out to be.
+ */
+export type ProcessedMessage = InstanceType<
+  (typeof ProcessedMessage)['Application' | 'Commit' | 'Proposal' | 'Other']
+>;
+
+// FfiConverter for enum ProcessedMessage
+const FfiConverterTypeProcessedMessage = (() => {
+  type TypeName = ProcessedMessage;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      switch (c.readI32()) {
+        case 1:
+          return new ProcessedMessage.Application({
+            sender: FfiConverterTypeMember.readFromCursor(c),
+            data: FfiConverterArrayBuffer.readFromCursor(c),
+            authenticatedData: FfiConverterArrayBuffer.readFromCursor(c),
+          });
+        case 2:
+          return new ProcessedMessage.Commit({
+            committerIndex: FfiConverterUInt32.readFromCursor(c),
+            epoch: FfiConverterUInt64.readFromCursor(c),
+            removedSelf: FfiConverterBool.readFromCursor(c),
+            external: FfiConverterBool.readFromCursor(c),
+            reinit: FfiConverterOptionalTypeReinitInfo.readFromCursor(c),
+          });
+        case 3:
+          return new ProcessedMessage.Proposal({
+            sender: FfiConverterTypeProposalSender.readFromCursor(c),
+            proposal: FfiConverterTypeProposal.readFromCursor(c),
+          });
+        case 4:
+          return new ProcessedMessage.Other();
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      switch (value.tag) {
+        case ProcessedMessage_Tags.Application: {
+          c.writeI32(1);
+          const inner = value.inner;
+          FfiConverterTypeMember.writeIntoCursor(inner.sender, c);
+          FfiConverterArrayBuffer.writeIntoCursor(inner.data, c);
+          FfiConverterArrayBuffer.writeIntoCursor(inner.authenticatedData, c);
+          return;
+        }
+        case ProcessedMessage_Tags.Commit: {
+          c.writeI32(2);
+          const inner = value.inner;
+          FfiConverterUInt32.writeIntoCursor(inner.committerIndex, c);
+          FfiConverterUInt64.writeIntoCursor(inner.epoch, c);
+          FfiConverterBool.writeIntoCursor(inner.removedSelf, c);
+          FfiConverterBool.writeIntoCursor(inner.external, c);
+          FfiConverterOptionalTypeReinitInfo.writeIntoCursor(inner.reinit, c);
+          return;
+        }
+        case ProcessedMessage_Tags.Proposal: {
+          c.writeI32(3);
+          const inner = value.inner;
+          FfiConverterTypeProposalSender.writeIntoCursor(inner.sender, c);
+          FfiConverterTypeProposal.writeIntoCursor(inner.proposal, c);
+          return;
+        }
+        case ProcessedMessage_Tags.Other: {
+          c.writeI32(4);
+          return;
+        }
+        default:
+          // Throwing from here means that ProcessedMessage_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case ProcessedMessage_Tags.Application: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterTypeMember.allocationSize(inner.sender);
+          size += FfiConverterArrayBuffer.allocationSize(inner.data);
+          size += FfiConverterArrayBuffer.allocationSize(
+            inner.authenticatedData
+          );
+          return size;
+        }
+        case ProcessedMessage_Tags.Commit: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterUInt32.allocationSize(inner.committerIndex);
+          size += FfiConverterUInt64.allocationSize(inner.epoch);
+          size += FfiConverterBool.allocationSize(inner.removedSelf);
+          size += FfiConverterBool.allocationSize(inner.external);
+          size += FfiConverterOptionalTypeReinitInfo.allocationSize(
+            inner.reinit
+          );
+          return size;
+        }
+        case ProcessedMessage_Tags.Proposal: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterTypeProposalSender.allocationSize(inner.sender);
+          size += FfiConverterTypeProposal.allocationSize(inner.proposal);
+          return size;
+        }
+        case ProcessedMessage_Tags.Other: {
+          return 4;
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * A processed incoming message and the group's new state.
+ */
+export type ProcessOutput = {
+  message: ProcessedMessage;
+  /**
+   * The group's new state. Save it together with what you keep from
+   * `message` (e.g. the decrypted text).
+   */
+  groupState: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link ProcessOutput} record objects.
+ */
+export const ProcessOutput = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<ProcessOutput, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<ProcessOutput>,
+  });
+})();
+
+const FfiConverterTypeProcessOutput = (() => {
+  type TypeName = ProcessOutput;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        message: FfiConverterTypeProcessedMessage.readFromCursor(c),
+        groupState: FfiConverterArrayBuffer.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterTypeProcessedMessage.writeIntoCursor(value.message, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.groupState, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeProcessedMessage.allocationSize(value.message) +
+        FfiConverterArrayBuffer.allocationSize(value.groupState)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * A proposal and the group's new state.
+ */
+export type ProposalOutput = {
+  /**
+   * The proposal, to be sent to the group.
+   */
+  proposal: ArrayBuffer;
+  groupState: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link ProposalOutput} record objects.
+ */
+export const ProposalOutput = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<ProposalOutput, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<ProposalOutput>,
+  });
+})();
+
+const FfiConverterTypeProposalOutput = (() => {
+  type TypeName = ProposalOutput;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        proposal: FfiConverterArrayBuffer.readFromCursor(c),
+        groupState: FfiConverterArrayBuffer.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterArrayBuffer.writeIntoCursor(value.proposal, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.groupState, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterArrayBuffer.allocationSize(value.proposal) +
+        FfiConverterArrayBuffer.allocationSize(value.groupState)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * A new key package and the client's new state (it holds the private part
+ * of the key package).
+ */
+export type KeyPackageOutput = {
+  /**
+   * The key package, serialized as an MLS message.
+   */
+  keyPackage: ArrayBuffer;
+  /**
+   * The client's state without groups (see `export_client_state`).
+   */
+  clientState: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link KeyPackageOutput} record objects.
+ */
+export const KeyPackageOutput = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<KeyPackageOutput, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<KeyPackageOutput>,
+  });
+})();
+
+const FfiConverterTypeKeyPackageOutput = (() => {
+  type TypeName = KeyPackageOutput;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        keyPackage: FfiConverterArrayBuffer.readFromCursor(c),
+        clientState: FfiConverterArrayBuffer.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterArrayBuffer.writeIntoCursor(value.keyPackage, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.clientState, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterArrayBuffer.allocationSize(value.keyPackage) +
+        FfiConverterArrayBuffer.allocationSize(value.clientState)
+      );
     }
   }
   return new FFIConverter();
@@ -1237,12 +2747,23 @@ const FfiConverterTypeMlsError = (() => {
  */
 export interface MlsGroupLike {
   /**
-   * Commit the addition of members, given their key packages. Send
-   * `commit` to the group and `welcome` to the new members, then call
-   * `merge_pending_commit` once your delivery service accepted the
-   * commit (or `clear_pending_commit` if it was rejected).
+   * Commit the addition of members, given their key packages. Merge it
+   * as for `commit_with`.
    */
   addMembers(keyPackages: Array<ArrayBuffer>) /*throws*/ : CommitBundle;
+  /**
+   * Create a new group with some of this group's members (and this
+   * client), linked to this one by a resumption secret. `key_packages`
+   * must be fresh key packages of the other members to include.
+   */
+  branch(
+    keyPackages: Array<ArrayBuffer>,
+    groupId: ArrayBuffer | undefined
+  ) /*throws*/ : NewGroupOutput;
+  /**
+   * The group's cipher suite.
+   */
+  cipherSuite(): number;
   /**
    * Discard this client's pending commit, e.g. after the delivery service
    * rejected it because another commit won the race.
@@ -1252,9 +2773,16 @@ export interface MlsGroupLike {
   /**
    * Commit any received proposals and refresh this member's keys (an
    * "update" for post-compromise security). Merge it as for
-   * `add_members`.
+   * `commit_with`.
    */
   commit() /*throws*/ : CommitBundle;
+  /**
+   * Create a commit from `params`. Send `commit` to the group and
+   * `welcome` to added members, then call `merge_pending_commit` once
+   * your delivery service accepted the commit (or `clear_pending_commit`
+   * if it was rejected). Proposals received earlier are included.
+   */
+  commitWith(params: CommitParams) /*throws*/ : CommitBundle;
   /**
    * Encrypt an application message for the group.
    */
@@ -1293,13 +2821,37 @@ export interface MlsGroupLike {
    */
   exportState() /*throws*/ : ArrayBuffer;
   /**
+   * The group context extensions every member agreed on.
+   */
+  groupContextExtensions(): Array<Extension>;
+  /**
    * The group id.
    */
   groupId(): ArrayBuffer;
   /**
+   * A GroupInfo message for this epoch. With `allow_external_commit`, a
+   * client that receives it can join with `join_group_external`; keep it
+   * from anyone who should not be able to join.
+   */
+  groupInfo(allowExternalCommit: boolean) /*throws*/ : ArrayBuffer;
+  /**
    * True if a commit created by this client is waiting to be merged.
    */
   hasPendingCommit(): boolean;
+  /**
+   * Join a group branched from this one, from its Welcome.
+   */
+  joinBranch(
+    welcome: ArrayBuffer,
+    ratchetTree: ArrayBuffer | undefined
+  ) /*throws*/ : MlsGroupLike;
+  /**
+   * After a reinit: join the new group from its Welcome.
+   */
+  joinReinit(
+    welcome: ArrayBuffer,
+    ratchetTree: ArrayBuffer | undefined
+  ) /*throws*/ : MlsGroupLike;
   /**
    * All current members.
    */
@@ -1314,17 +2866,78 @@ export interface MlsGroupLike {
    */
   ownIndex(): number;
   /**
+   * The group replacing this one, once a reinit was committed.
+   */
+  pendingReinit(): ReinitInfo | undefined;
+  /**
    * Process an incoming message: decrypt an application message, apply a
    * commit from another member, or cache a proposal.
+   *
+   * `time_sent` (seconds since the Unix epoch), ideally when your server
+   * received the message, is the time the credentials and key packages in
+   * a commit are checked against (X.509 validity, key package lifetime).
+   * Without it they are not checked for expiry: the committer already
+   * checked them when creating the commit, and a member processing a
+   * commit late must not reject what the others accepted.
    */
-  processMessage(message: ArrayBuffer) /*throws*/ : ProcessOutput;
+  processMessage(
+    message: ArrayBuffer,
+    timeSent: bigint | undefined
+  ) /*throws*/ : ProcessOutput;
+  /**
+   * Propose adding a member from its key package.
+   */
+  proposeAdd(keyPackage: ArrayBuffer) /*throws*/ : ProposalOutput;
+  /**
+   * Propose a custom proposal. Every member must support its type.
+   */
+  proposeCustom(proposal: CustomProposal) /*throws*/ : ProposalOutput;
+  /**
+   * Propose injecting an external pre-shared key. Every member needs it
+   * (see `MlsClient::add_external_psk`) to process the commit.
+   */
+  proposeExternalPsk(id: ArrayBuffer) /*throws*/ : ProposalOutput;
+  /**
+   * Propose replacing all group context extensions.
+   */
+  proposeGroupContextExtensions(
+    extensions: Array<Extension>
+  ) /*throws*/ : ProposalOutput;
   /**
    * Propose to leave the group. Another member has to commit it.
    */
   proposeLeave() /*throws*/ : ProposalOutput;
   /**
+   * Propose replacing this group with a new one (e.g. to change the
+   * cipher suite).
+   */
+  proposeReinit(params: ReinitParams) /*throws*/ : ProposalOutput;
+  /**
+   * Propose removing a member by leaf index.
+   */
+  proposeRemove(index: number) /*throws*/ : ProposalOutput;
+  /**
+   * Propose injecting the resumption secret of an earlier epoch, which
+   * every member must still hold (see `max_epoch_retention`).
+   */
+  proposeResumptionPsk(epoch: bigint) /*throws*/ : ProposalOutput;
+  /**
+   * Propose refreshing this member's keys.
+   */
+  proposeUpdate() /*throws*/ : ProposalOutput;
+  /**
+   * After a reinit: create the new group, from key packages
+   * (`reinit_key_package`) of every other member.
+   */
+  reinitCommit(keyPackages: Array<ArrayBuffer>) /*throws*/ : NewGroupOutput;
+  /**
+   * After a reinit: a key package for the new group, to send to the
+   * member who creates it with `reinit_commit`.
+   */
+  reinitKeyPackage() /*throws*/ : KeyPackageOutput;
+  /**
    * Commit the removal of members by leaf index. Merge it as for
-   * `add_members`.
+   * `commit_with`.
    */
   removeMembers(indexes: Array<number>) /*throws*/ : CommitBundle;
 }
@@ -1351,10 +2964,8 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   }
 
   /**
-   * Commit the addition of members, given their key packages. Send
-   * `commit` to the group and `welcome` to the new members, then call
-   * `merge_pending_commit` once your delivery service accepted the
-   * commit (or `clear_pending_commit` if it was rejected).
+   * Commit the addition of members, given their key packages. Merge it
+   * as for `commit_with`.
    */
   addMembers(keyPackages: Array<ArrayBuffer>): CommitBundle /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
@@ -1378,6 +2989,59 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
     } finally {
       nativeModule().rustbuffer_free(__rb);
     }
+  }
+
+  /**
+   * Create a new group with some of this group's members (and this
+   * client), linked to this one by a resumption secret. `key_packages`
+   * must be fresh key packages of the other members to include.
+   */
+  branch(
+    keyPackages: Array<ArrayBuffer>,
+    groupId: ArrayBuffer | undefined = undefined
+  ): NewGroupOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_branch(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterSequenceBytes.lower(
+            keyPackages,
+            nativeModule().rustbuffer_alloc
+          ),
+          FfiConverterOptionalBytes.lower(
+            groupId,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeNewGroupOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * The group's cipher suite.
+   */
+  cipherSuite(): number {
+    return FfiConverterUInt16.lift(
+      uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_cipher_suite(
+            uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+            callStatus
+          );
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+      )
+    );
   }
 
   /**
@@ -1408,7 +3072,7 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   /**
    * Commit any received proposals and refresh this member's keys (an
    * "update" for post-compromise security). Merge it as for
-   * `add_members`.
+   * `commit_with`.
    */
   commit(): CommitBundle /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
@@ -1418,6 +3082,36 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_commit(
           uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeCommitBundle.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * Create a commit from `params`. Send `commit` to the group and
+   * `welcome` to added members, then call `merge_pending_commit` once
+   * your delivery service accepted the commit (or `clear_pending_commit`
+   * if it was rejected). Proposals received earlier are included.
+   */
+  commitWith(params: CommitParams): CommitBundle /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_commit_with(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterTypeCommitParams.lower(
+            params,
+            nativeModule().rustbuffer_alloc
+          ),
           callStatus
         );
       },
@@ -1590,6 +3284,26 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   }
 
   /**
+   * The group context extensions every member agreed on.
+   */
+  groupContextExtensions(): Array<Extension> {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_group_context_extensions(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterSequenceTypeExtension.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
    * The group id.
    */
   groupId(): ArrayBuffer {
@@ -1597,6 +3311,35 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_group_id(
           uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterArrayBuffer.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * A GroupInfo message for this epoch. With `allow_external_commit`, a
+   * client that receives it can join with `join_group_external`; keep it
+   * from anyone who should not be able to join.
+   */
+  groupInfo(allowExternalCommit: boolean = true): ArrayBuffer /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_group_info(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterBool.lower(
+            allowExternalCommit,
+            nativeModule().rustbuffer_alloc
+          ),
           callStatus
         );
       },
@@ -1618,6 +3361,68 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
         /*caller:*/ (callStatus) => {
           return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_has_pending_commit(
             uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+            callStatus
+          );
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+      )
+    );
+  }
+
+  /**
+   * Join a group branched from this one, from its Welcome.
+   */
+  joinBranch(
+    welcome: ArrayBuffer,
+    ratchetTree: ArrayBuffer | undefined = undefined
+  ): MlsGroupLike /*throws*/ {
+    return FfiConverterTypeMlsGroup.lift(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_join_branch(
+            uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+            FfiConverterArrayBuffer.lower(
+              welcome,
+              nativeModule().rustbuffer_alloc
+            ),
+            FfiConverterOptionalBytes.lower(
+              ratchetTree,
+              nativeModule().rustbuffer_alloc
+            ),
+            callStatus
+          );
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+      )
+    );
+  }
+
+  /**
+   * After a reinit: join the new group from its Welcome.
+   */
+  joinReinit(
+    welcome: ArrayBuffer,
+    ratchetTree: ArrayBuffer | undefined = undefined
+  ): MlsGroupLike /*throws*/ {
+    return FfiConverterTypeMlsGroup.lift(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_join_reinit(
+            uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+            FfiConverterArrayBuffer.lower(
+              welcome,
+              nativeModule().rustbuffer_alloc
+            ),
+            FfiConverterOptionalBytes.lower(
+              ratchetTree,
+              nativeModule().rustbuffer_alloc
+            ),
             callStatus
           );
         },
@@ -1688,10 +3493,40 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   }
 
   /**
+   * The group replacing this one, once a reinit was committed.
+   */
+  pendingReinit(): ReinitInfo | undefined {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_pending_reinit(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterOptionalTypeReinitInfo.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
    * Process an incoming message: decrypt an application message, apply a
    * commit from another member, or cache a proposal.
+   *
+   * `time_sent` (seconds since the Unix epoch), ideally when your server
+   * received the message, is the time the credentials and key packages in
+   * a commit are checked against (X.509 validity, key package lifetime).
+   * Without it they are not checked for expiry: the committer already
+   * checked them when creating the commit, and a member processing a
+   * commit late must not reject what the others accepted.
    */
-  processMessage(message: ArrayBuffer): ProcessOutput /*throws*/ {
+  processMessage(
+    message: ArrayBuffer,
+    timeSent: bigint | undefined = undefined
+  ): ProcessOutput /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
       /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
         FfiConverterTypeMlsError
@@ -1703,6 +3538,10 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
             message,
             nativeModule().rustbuffer_alloc
           ),
+          FfiConverterOptionalUInt64.lower(
+            timeSent,
+            nativeModule().rustbuffer_alloc
+          ),
           callStatus
         );
       },
@@ -1710,6 +3549,114 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
     );
     try {
       return FfiConverterTypeProcessOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * Propose adding a member from its key package.
+   */
+  proposeAdd(keyPackage: ArrayBuffer): ProposalOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_add(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterArrayBuffer.lower(
+            keyPackage,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeProposalOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * Propose a custom proposal. Every member must support its type.
+   */
+  proposeCustom(proposal: CustomProposal): ProposalOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_custom(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterTypeCustomProposal.lower(
+            proposal,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeProposalOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * Propose injecting an external pre-shared key. Every member needs it
+   * (see `MlsClient::add_external_psk`) to process the commit.
+   */
+  proposeExternalPsk(id: ArrayBuffer): ProposalOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_external_psk(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterArrayBuffer.lower(id, nativeModule().rustbuffer_alloc),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeProposalOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * Propose replacing all group context extensions.
+   */
+  proposeGroupContextExtensions(
+    extensions: Array<Extension>
+  ): ProposalOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_group_context_extensions(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterSequenceTypeExtension.lower(
+            extensions,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeProposalOutput.lift(__rb);
     } finally {
       nativeModule().rustbuffer_free(__rb);
     }
@@ -1739,8 +3686,160 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   }
 
   /**
+   * Propose replacing this group with a new one (e.g. to change the
+   * cipher suite).
+   */
+  proposeReinit(params: ReinitParams): ProposalOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_reinit(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterTypeReinitParams.lower(
+            params,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeProposalOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * Propose removing a member by leaf index.
+   */
+  proposeRemove(index: number): ProposalOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_remove(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterUInt32.lower(index, nativeModule().rustbuffer_alloc),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeProposalOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * Propose injecting the resumption secret of an earlier epoch, which
+   * every member must still hold (see `max_epoch_retention`).
+   */
+  proposeResumptionPsk(epoch: bigint): ProposalOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_resumption_psk(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterUInt64.lower(epoch, nativeModule().rustbuffer_alloc),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeProposalOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * Propose refreshing this member's keys.
+   */
+  proposeUpdate(): ProposalOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_propose_update(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeProposalOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * After a reinit: create the new group, from key packages
+   * (`reinit_key_package`) of every other member.
+   */
+  reinitCommit(keyPackages: Array<ArrayBuffer>): NewGroupOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_reinit_commit(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterSequenceBytes.lower(
+            keyPackages,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeNewGroupOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
+   * After a reinit: a key package for the new group, to send to the
+   * member who creates it with `reinit_commit`.
+   */
+  reinitKeyPackage(): KeyPackageOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_reinit_key_package(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeKeyPackageOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
    * Commit the removal of members by leaf index. Merge it as for
-   * `add_members`.
+   * `commit_with`.
    */
   removeMembers(indexes: Array<number>): CommitBundle /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
@@ -1850,35 +3949,1577 @@ const FfiConverterTypeMlsGroup = new FfiConverterObject(
 );
 
 /**
+ * A group joined by external commit.
+ */
+export type ExternalJoinOutput = {
+  group: MlsGroupLike;
+  /**
+   * Send to the group's members. The join is already applied locally.
+   */
+  commit: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link ExternalJoinOutput} record objects.
+ */
+export const ExternalJoinOutput = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<ExternalJoinOutput, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<ExternalJoinOutput>,
+  });
+})();
+
+const FfiConverterTypeExternalJoinOutput = (() => {
+  type TypeName = ExternalJoinOutput;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        group: FfiConverterTypeMlsGroup.readFromCursor(c),
+        commit: FfiConverterArrayBuffer.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterTypeMlsGroup.writeIntoCursor(value.group, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.commit, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeMlsGroup.allocationSize(value.group) +
+        FfiConverterArrayBuffer.allocationSize(value.commit)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * Extensions for a new group.
+ */
+export type GroupOptions = {
+  groupContextExtensions: Array<Extension>;
+  leafNodeExtensions: Array<Extension>;
+};
+
+/**
+ * Generated factory for {@link GroupOptions} record objects.
+ */
+export const GroupOptions = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<GroupOptions, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<GroupOptions>,
+  });
+})();
+
+const FfiConverterTypeGroupOptions = (() => {
+  type TypeName = GroupOptions;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        groupContextExtensions:
+          FfiConverterSequenceTypeExtension.readFromCursor(c),
+        leafNodeExtensions: FfiConverterSequenceTypeExtension.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterSequenceTypeExtension.writeIntoCursor(
+        value.groupContextExtensions,
+        c
+      );
+      FfiConverterSequenceTypeExtension.writeIntoCursor(
+        value.leafNodeExtensions,
+        c
+      );
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterSequenceTypeExtension.allocationSize(
+          value.groupContextExtensions
+        ) +
+        FfiConverterSequenceTypeExtension.allocationSize(
+          value.leafNodeExtensions
+        )
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * Extensions for a new key package.
+ */
+export type KeyPackageOptions = {
+  keyPackageExtensions: Array<Extension>;
+  /**
+   * Extensions of the leaf this client will have in groups joined with
+   * this key package.
+   */
+  leafNodeExtensions: Array<Extension>;
+};
+
+/**
+ * Generated factory for {@link KeyPackageOptions} record objects.
+ */
+export const KeyPackageOptions = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<KeyPackageOptions, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<KeyPackageOptions>,
+  });
+})();
+
+const FfiConverterTypeKeyPackageOptions = (() => {
+  type TypeName = KeyPackageOptions;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        keyPackageExtensions:
+          FfiConverterSequenceTypeExtension.readFromCursor(c),
+        leafNodeExtensions: FfiConverterSequenceTypeExtension.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterSequenceTypeExtension.writeIntoCursor(
+        value.keyPackageExtensions,
+        c
+      );
+      FfiConverterSequenceTypeExtension.writeIntoCursor(
+        value.leafNodeExtensions,
+        c
+      );
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterSequenceTypeExtension.allocationSize(
+          value.keyPackageExtensions
+        ) +
+        FfiConverterSequenceTypeExtension.allocationSize(
+          value.leafNodeExtensions
+        )
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * A proposal about to be committed, for the app to approve.
+ */
+export type ProposalApproval = {
+  groupId: ArrayBuffer;
+  /**
+   * The epoch the commit applies to.
+   */
+  epoch: bigint;
+  /**
+   * True when this client is creating the commit, false when it received it.
+   */
+  outgoing: boolean;
+  /**
+   * Leaf index of the member committing; absent for an external join.
+   */
+  committerIndex?: number;
+  proposal: Proposal;
+  sender: ProposalSender;
+  /**
+   * True if the proposal was sent on its own before the commit; false if
+   * it is part of the commit itself.
+   */
+  byReference: boolean;
+};
+
+/**
+ * Generated factory for {@link ProposalApproval} record objects.
+ */
+export const ProposalApproval = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<ProposalApproval, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<ProposalApproval>,
+  });
+})();
+
+const FfiConverterTypeProposalApproval = (() => {
+  type TypeName = ProposalApproval;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        groupId: FfiConverterArrayBuffer.readFromCursor(c),
+        epoch: FfiConverterUInt64.readFromCursor(c),
+        outgoing: FfiConverterBool.readFromCursor(c),
+        committerIndex: FfiConverterOptionalUInt32.readFromCursor(c),
+        proposal: FfiConverterTypeProposal.readFromCursor(c),
+        sender: FfiConverterTypeProposalSender.readFromCursor(c),
+        byReference: FfiConverterBool.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterArrayBuffer.writeIntoCursor(value.groupId, c);
+      FfiConverterUInt64.writeIntoCursor(value.epoch, c);
+      FfiConverterBool.writeIntoCursor(value.outgoing, c);
+      FfiConverterOptionalUInt32.writeIntoCursor(value.committerIndex, c);
+      FfiConverterTypeProposal.writeIntoCursor(value.proposal, c);
+      FfiConverterTypeProposalSender.writeIntoCursor(value.sender, c);
+      FfiConverterBool.writeIntoCursor(value.byReference, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterArrayBuffer.allocationSize(value.groupId) +
+        FfiConverterUInt64.allocationSize(value.epoch) +
+        FfiConverterBool.allocationSize(value.outgoing) +
+        FfiConverterOptionalUInt32.allocationSize(value.committerIndex) +
+        FfiConverterTypeProposal.allocationSize(value.proposal) +
+        FfiConverterTypeProposalSender.allocationSize(value.sender) +
+        FfiConverterBool.allocationSize(value.byReference)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+// Enum: SubjectAltName
+export enum SubjectAltName_Tags {
+  Email = 'Email',
+  Uri = 'Uri',
+  Dns = 'Dns',
+  Ip = 'Ip',
+}
+/**
+ * An X.509 subject alternative name.
+ */
+export const SubjectAltName = (() => {
+  type Email__interface = {
+    tag: SubjectAltName_Tags.Email;
+    inner: Readonly<{ value: string }>;
+  };
+  class Email_ extends UniffiEnum implements Email__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectAltName';
+    readonly tag = SubjectAltName_Tags.Email;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectAltName', 'Email');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): Email_ {
+      return new Email_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Email_ {
+      return obj.tag === SubjectAltName_Tags.Email;
+    }
+  }
+
+  type Uri__interface = {
+    tag: SubjectAltName_Tags.Uri;
+    inner: Readonly<{ value: string }>;
+  };
+  class Uri_ extends UniffiEnum implements Uri__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectAltName';
+    readonly tag = SubjectAltName_Tags.Uri;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectAltName', 'Uri');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): Uri_ {
+      return new Uri_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Uri_ {
+      return obj.tag === SubjectAltName_Tags.Uri;
+    }
+  }
+
+  type Dns__interface = {
+    tag: SubjectAltName_Tags.Dns;
+    inner: Readonly<{ value: string }>;
+  };
+  class Dns_ extends UniffiEnum implements Dns__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectAltName';
+    readonly tag = SubjectAltName_Tags.Dns;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectAltName', 'Dns');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): Dns_ {
+      return new Dns_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Dns_ {
+      return obj.tag === SubjectAltName_Tags.Dns;
+    }
+  }
+
+  type Ip__interface = {
+    tag: SubjectAltName_Tags.Ip;
+    inner: Readonly<{ value: string }>;
+  };
+  class Ip_ extends UniffiEnum implements Ip__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectAltName';
+    readonly tag = SubjectAltName_Tags.Ip;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectAltName', 'Ip');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): Ip_ {
+      return new Ip_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Ip_ {
+      return obj.tag === SubjectAltName_Tags.Ip;
+    }
+  }
+
+  function instanceOf(obj: any): obj is SubjectAltName {
+    return obj[uniffiTypeNameSymbol] === 'SubjectAltName';
+  }
+
+  return Object.freeze({
+    instanceOf,
+    Email: Email_,
+    Uri: Uri_,
+    Dns: Dns_,
+    Ip: Ip_,
+  });
+})();
+/**
+ * An X.509 subject alternative name.
+ */
+export type SubjectAltName = InstanceType<
+  (typeof SubjectAltName)['Email' | 'Uri' | 'Dns' | 'Ip']
+>;
+
+// FfiConverter for enum SubjectAltName
+const FfiConverterTypeSubjectAltName = (() => {
+  type TypeName = SubjectAltName;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      switch (c.readI32()) {
+        case 1:
+          return new SubjectAltName.Email({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 2:
+          return new SubjectAltName.Uri({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 3:
+          return new SubjectAltName.Dns({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 4:
+          return new SubjectAltName.Ip({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      switch (value.tag) {
+        case SubjectAltName_Tags.Email: {
+          c.writeI32(1);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectAltName_Tags.Uri: {
+          c.writeI32(2);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectAltName_Tags.Dns: {
+          c.writeI32(3);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectAltName_Tags.Ip: {
+          c.writeI32(4);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        default:
+          // Throwing from here means that SubjectAltName_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case SubjectAltName_Tags.Email: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectAltName_Tags.Uri: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectAltName_Tags.Dns: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectAltName_Tags.Ip: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+  }
+  return new FFIConverter();
+})();
+
+// Enum: SubjectComponent
+export enum SubjectComponent_Tags {
+  CommonName = 'CommonName',
+  Surname = 'Surname',
+  SerialNumber = 'SerialNumber',
+  CountryName = 'CountryName',
+  Locality = 'Locality',
+  State = 'State',
+  StreetAddress = 'StreetAddress',
+  OrganizationName = 'OrganizationName',
+  OrganizationalUnit = 'OrganizationalUnit',
+  Title = 'Title',
+  GivenName = 'GivenName',
+  EmailAddress = 'EmailAddress',
+  UserId = 'UserId',
+  DomainComponent = 'DomainComponent',
+  Initials = 'Initials',
+  GenerationQualifier = 'GenerationQualifier',
+}
+/**
+ * A part of an X.509 subject name.
+ */
+export const SubjectComponent = (() => {
+  type CommonName__interface = {
+    tag: SubjectComponent_Tags.CommonName;
+    inner: Readonly<{ value: string }>;
+  };
+  class CommonName_ extends UniffiEnum implements CommonName__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.CommonName;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'CommonName');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): CommonName_ {
+      return new CommonName_(inner);
+    }
+
+    static instanceOf(obj: any): obj is CommonName_ {
+      return obj.tag === SubjectComponent_Tags.CommonName;
+    }
+  }
+
+  type Surname__interface = {
+    tag: SubjectComponent_Tags.Surname;
+    inner: Readonly<{ value: string }>;
+  };
+  class Surname_ extends UniffiEnum implements Surname__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.Surname;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'Surname');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): Surname_ {
+      return new Surname_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Surname_ {
+      return obj.tag === SubjectComponent_Tags.Surname;
+    }
+  }
+
+  type SerialNumber__interface = {
+    tag: SubjectComponent_Tags.SerialNumber;
+    inner: Readonly<{ value: string }>;
+  };
+  class SerialNumber_ extends UniffiEnum implements SerialNumber__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.SerialNumber;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'SerialNumber');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): SerialNumber_ {
+      return new SerialNumber_(inner);
+    }
+
+    static instanceOf(obj: any): obj is SerialNumber_ {
+      return obj.tag === SubjectComponent_Tags.SerialNumber;
+    }
+  }
+
+  type CountryName__interface = {
+    tag: SubjectComponent_Tags.CountryName;
+    inner: Readonly<{ value: string }>;
+  };
+  class CountryName_ extends UniffiEnum implements CountryName__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.CountryName;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'CountryName');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): CountryName_ {
+      return new CountryName_(inner);
+    }
+
+    static instanceOf(obj: any): obj is CountryName_ {
+      return obj.tag === SubjectComponent_Tags.CountryName;
+    }
+  }
+
+  type Locality__interface = {
+    tag: SubjectComponent_Tags.Locality;
+    inner: Readonly<{ value: string }>;
+  };
+  class Locality_ extends UniffiEnum implements Locality__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.Locality;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'Locality');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): Locality_ {
+      return new Locality_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Locality_ {
+      return obj.tag === SubjectComponent_Tags.Locality;
+    }
+  }
+
+  type State__interface = {
+    tag: SubjectComponent_Tags.State;
+    inner: Readonly<{ value: string }>;
+  };
+  class State_ extends UniffiEnum implements State__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.State;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'State');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): State_ {
+      return new State_(inner);
+    }
+
+    static instanceOf(obj: any): obj is State_ {
+      return obj.tag === SubjectComponent_Tags.State;
+    }
+  }
+
+  type StreetAddress__interface = {
+    tag: SubjectComponent_Tags.StreetAddress;
+    inner: Readonly<{ value: string }>;
+  };
+  class StreetAddress_ extends UniffiEnum implements StreetAddress__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.StreetAddress;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'StreetAddress');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): StreetAddress_ {
+      return new StreetAddress_(inner);
+    }
+
+    static instanceOf(obj: any): obj is StreetAddress_ {
+      return obj.tag === SubjectComponent_Tags.StreetAddress;
+    }
+  }
+
+  type OrganizationName__interface = {
+    tag: SubjectComponent_Tags.OrganizationName;
+    inner: Readonly<{ value: string }>;
+  };
+  class OrganizationName_
+    extends UniffiEnum
+    implements OrganizationName__interface
+  {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.OrganizationName;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'OrganizationName');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): OrganizationName_ {
+      return new OrganizationName_(inner);
+    }
+
+    static instanceOf(obj: any): obj is OrganizationName_ {
+      return obj.tag === SubjectComponent_Tags.OrganizationName;
+    }
+  }
+
+  type OrganizationalUnit__interface = {
+    tag: SubjectComponent_Tags.OrganizationalUnit;
+    inner: Readonly<{ value: string }>;
+  };
+  class OrganizationalUnit_
+    extends UniffiEnum
+    implements OrganizationalUnit__interface
+  {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.OrganizationalUnit;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'OrganizationalUnit');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): OrganizationalUnit_ {
+      return new OrganizationalUnit_(inner);
+    }
+
+    static instanceOf(obj: any): obj is OrganizationalUnit_ {
+      return obj.tag === SubjectComponent_Tags.OrganizationalUnit;
+    }
+  }
+
+  type Title__interface = {
+    tag: SubjectComponent_Tags.Title;
+    inner: Readonly<{ value: string }>;
+  };
+  class Title_ extends UniffiEnum implements Title__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.Title;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'Title');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): Title_ {
+      return new Title_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Title_ {
+      return obj.tag === SubjectComponent_Tags.Title;
+    }
+  }
+
+  type GivenName__interface = {
+    tag: SubjectComponent_Tags.GivenName;
+    inner: Readonly<{ value: string }>;
+  };
+  class GivenName_ extends UniffiEnum implements GivenName__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.GivenName;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'GivenName');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): GivenName_ {
+      return new GivenName_(inner);
+    }
+
+    static instanceOf(obj: any): obj is GivenName_ {
+      return obj.tag === SubjectComponent_Tags.GivenName;
+    }
+  }
+
+  type EmailAddress__interface = {
+    tag: SubjectComponent_Tags.EmailAddress;
+    inner: Readonly<{ value: string }>;
+  };
+  class EmailAddress_ extends UniffiEnum implements EmailAddress__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.EmailAddress;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'EmailAddress');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): EmailAddress_ {
+      return new EmailAddress_(inner);
+    }
+
+    static instanceOf(obj: any): obj is EmailAddress_ {
+      return obj.tag === SubjectComponent_Tags.EmailAddress;
+    }
+  }
+
+  type UserId__interface = {
+    tag: SubjectComponent_Tags.UserId;
+    inner: Readonly<{ value: string }>;
+  };
+  class UserId_ extends UniffiEnum implements UserId__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.UserId;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'UserId');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): UserId_ {
+      return new UserId_(inner);
+    }
+
+    static instanceOf(obj: any): obj is UserId_ {
+      return obj.tag === SubjectComponent_Tags.UserId;
+    }
+  }
+
+  type DomainComponent__interface = {
+    tag: SubjectComponent_Tags.DomainComponent;
+    inner: Readonly<{ value: string }>;
+  };
+  class DomainComponent_
+    extends UniffiEnum
+    implements DomainComponent__interface
+  {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.DomainComponent;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'DomainComponent');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): DomainComponent_ {
+      return new DomainComponent_(inner);
+    }
+
+    static instanceOf(obj: any): obj is DomainComponent_ {
+      return obj.tag === SubjectComponent_Tags.DomainComponent;
+    }
+  }
+
+  type Initials__interface = {
+    tag: SubjectComponent_Tags.Initials;
+    inner: Readonly<{ value: string }>;
+  };
+  class Initials_ extends UniffiEnum implements Initials__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.Initials;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'Initials');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): Initials_ {
+      return new Initials_(inner);
+    }
+
+    static instanceOf(obj: any): obj is Initials_ {
+      return obj.tag === SubjectComponent_Tags.Initials;
+    }
+  }
+
+  type GenerationQualifier__interface = {
+    tag: SubjectComponent_Tags.GenerationQualifier;
+    inner: Readonly<{ value: string }>;
+  };
+  class GenerationQualifier_
+    extends UniffiEnum
+    implements GenerationQualifier__interface
+  {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'SubjectComponent';
+    readonly tag = SubjectComponent_Tags.GenerationQualifier;
+    readonly inner: Readonly<{ value: string }>;
+    constructor(inner: { value: string }) {
+      super('SubjectComponent', 'GenerationQualifier');
+
+      this.inner = Object.freeze(inner);
+    }
+    static new(inner: { value: string }): GenerationQualifier_ {
+      return new GenerationQualifier_(inner);
+    }
+
+    static instanceOf(obj: any): obj is GenerationQualifier_ {
+      return obj.tag === SubjectComponent_Tags.GenerationQualifier;
+    }
+  }
+
+  function instanceOf(obj: any): obj is SubjectComponent {
+    return obj[uniffiTypeNameSymbol] === 'SubjectComponent';
+  }
+
+  return Object.freeze({
+    instanceOf,
+    CommonName: CommonName_,
+    Surname: Surname_,
+    SerialNumber: SerialNumber_,
+    CountryName: CountryName_,
+    Locality: Locality_,
+    State: State_,
+    StreetAddress: StreetAddress_,
+    OrganizationName: OrganizationName_,
+    OrganizationalUnit: OrganizationalUnit_,
+    Title: Title_,
+    GivenName: GivenName_,
+    EmailAddress: EmailAddress_,
+    UserId: UserId_,
+    DomainComponent: DomainComponent_,
+    Initials: Initials_,
+    GenerationQualifier: GenerationQualifier_,
+  });
+})();
+/**
+ * A part of an X.509 subject name.
+ */
+export type SubjectComponent = InstanceType<
+  (typeof SubjectComponent)[
+    | 'CommonName'
+    | 'Surname'
+    | 'SerialNumber'
+    | 'CountryName'
+    | 'Locality'
+    | 'State'
+    | 'StreetAddress'
+    | 'OrganizationName'
+    | 'OrganizationalUnit'
+    | 'Title'
+    | 'GivenName'
+    | 'EmailAddress'
+    | 'UserId'
+    | 'DomainComponent'
+    | 'Initials'
+    | 'GenerationQualifier']
+>;
+
+// FfiConverter for enum SubjectComponent
+const FfiConverterTypeSubjectComponent = (() => {
+  type TypeName = SubjectComponent;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      switch (c.readI32()) {
+        case 1:
+          return new SubjectComponent.CommonName({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 2:
+          return new SubjectComponent.Surname({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 3:
+          return new SubjectComponent.SerialNumber({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 4:
+          return new SubjectComponent.CountryName({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 5:
+          return new SubjectComponent.Locality({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 6:
+          return new SubjectComponent.State({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 7:
+          return new SubjectComponent.StreetAddress({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 8:
+          return new SubjectComponent.OrganizationName({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 9:
+          return new SubjectComponent.OrganizationalUnit({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 10:
+          return new SubjectComponent.Title({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 11:
+          return new SubjectComponent.GivenName({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 12:
+          return new SubjectComponent.EmailAddress({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 13:
+          return new SubjectComponent.UserId({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 14:
+          return new SubjectComponent.DomainComponent({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 15:
+          return new SubjectComponent.Initials({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        case 16:
+          return new SubjectComponent.GenerationQualifier({
+            value: FfiConverterString.readFromCursor(c),
+          });
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      switch (value.tag) {
+        case SubjectComponent_Tags.CommonName: {
+          c.writeI32(1);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.Surname: {
+          c.writeI32(2);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.SerialNumber: {
+          c.writeI32(3);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.CountryName: {
+          c.writeI32(4);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.Locality: {
+          c.writeI32(5);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.State: {
+          c.writeI32(6);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.StreetAddress: {
+          c.writeI32(7);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.OrganizationName: {
+          c.writeI32(8);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.OrganizationalUnit: {
+          c.writeI32(9);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.Title: {
+          c.writeI32(10);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.GivenName: {
+          c.writeI32(11);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.EmailAddress: {
+          c.writeI32(12);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.UserId: {
+          c.writeI32(13);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.DomainComponent: {
+          c.writeI32(14);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.Initials: {
+          c.writeI32(15);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        case SubjectComponent_Tags.GenerationQualifier: {
+          c.writeI32(16);
+          const inner = value.inner;
+          FfiConverterString.writeIntoCursor(inner.value, c);
+          return;
+        }
+        default:
+          // Throwing from here means that SubjectComponent_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case SubjectComponent_Tags.CommonName: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.Surname: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.SerialNumber: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.CountryName: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.Locality: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.State: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.StreetAddress: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.OrganizationName: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.OrganizationalUnit: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.Title: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.GivenName: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.EmailAddress: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.UserId: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.DomainComponent: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.Initials: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        case SubjectComponent_Tags.GenerationQualifier: {
+          const inner = value.inner;
+          let size = 4;
+          size += FfiConverterString.allocationSize(inner.value);
+          return size;
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase();
+      }
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
+ * Callbacks into the app. They run synchronously while a group operation
+ * is in progress and must not call any method of this library.
+ */
+export interface MlsCallbacks {
+  /**
+   * Return true to accept a proposal. When receiving a commit, rejecting
+   * any proposal rejects the whole commit. When creating a commit,
+   * rejected proposals received earlier are left out, and rejecting one
+   * of the commit's own proposals fails the commit.
+   */
+  approveProposal(approval: ProposalApproval) /*throws*/ : boolean;
+  /**
+   * Return true if a credential is acceptable, after the library's own
+   * checks (for X.509: the chain leads to a trust anchor, is valid at the
+   * commit's time and certifies the member's signature key).
+   */
+  validateCredential(check: CredentialCheck) /*throws*/ : boolean;
+}
+
+/**
+ * Callbacks into the app. They run synchronously while a group operation
+ * is in progress and must not call any method of this library.
+ */
+export class MlsCallbacksImpl
+  extends UniffiAbstractObject
+  implements MlsCallbacks
+{
+  readonly [uniffiTypeNameSymbol] = 'MlsCallbacksImpl';
+  readonly [destructorGuardSymbol]: UniffiGcObject;
+  readonly [pointerLiteralSymbol]: UniffiHandle;
+  // No primary constructor declared for this class.
+  private constructor(pointer: UniffiHandle) {
+    super();
+    this[pointerLiteralSymbol] = pointer;
+    this[destructorGuardSymbol] =
+      uniffiTypeMlsCallbacksImplObjectFactory.bless(pointer);
+  }
+
+  /**
+   * Return true to accept a proposal. When receiving a commit, rejecting
+   * any proposal rejects the whole commit. When creating a commit,
+   * rejected proposals received earlier are left out, and rejecting one
+   * of the commit's own proposals fails the commit.
+   */
+  approveProposal(approval: ProposalApproval): boolean /*throws*/ {
+    return FfiConverterBool.lift(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlscallbacks_approve_proposal(
+            uniffiTypeMlsCallbacksImplObjectFactory.clonePointer(this),
+            FfiConverterTypeProposalApproval.lower(
+              approval,
+              nativeModule().rustbuffer_alloc
+            ),
+            callStatus
+          );
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+      )
+    );
+  }
+
+  /**
+   * Return true if a credential is acceptable, after the library's own
+   * checks (for X.509: the chain leads to a trust anchor, is valid at the
+   * commit's time and certifies the member's signature key).
+   */
+  validateCredential(check: CredentialCheck): boolean /*throws*/ {
+    return FfiConverterBool.lift(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlscallbacks_validate_credential(
+            uniffiTypeMlsCallbacksImplObjectFactory.clonePointer(this),
+            FfiConverterTypeCredentialCheck.lower(
+              check,
+              nativeModule().rustbuffer_alloc
+            ),
+            callStatus
+          );
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+      )
+    );
+  }
+
+  uniffiDestroy(): void {
+    const ptr = (this as any)[destructorGuardSymbol];
+    if (ptr !== undefined) {
+      const pointer = uniffiTypeMlsCallbacksImplObjectFactory.pointer(this);
+      uniffiTypeMlsCallbacksImplObjectFactory.freePointer(pointer);
+      uniffiTypeMlsCallbacksImplObjectFactory.unbless(ptr);
+      delete (this as any)[destructorGuardSymbol];
+    }
+  }
+
+  static instanceOf(obj_: any): obj_ is MlsCallbacksImpl {
+    return uniffiTypeMlsCallbacksImplObjectFactory.isConcreteType(obj_);
+  }
+}
+
+const uniffiTypeMlsCallbacksImplObjectFactory: UniffiObjectFactory<MlsCallbacks> =
+  (() => {
+    return {
+      create(pointer: UniffiHandle): MlsCallbacks {
+        const instance = Object.create(MlsCallbacksImpl.prototype);
+        instance[pointerLiteralSymbol] = pointer;
+        instance[destructorGuardSymbol] = this.bless(pointer);
+        instance[uniffiTypeNameSymbol] = 'MlsCallbacksImpl';
+        return instance;
+      },
+
+      bless(p: UniffiHandle): UniffiGcObject {
+        return uniffiCaller.rustCall(
+          /*caller:*/ (status) =>
+            nativeModule().ubrn_uniffi_internal_fn_method_mlscallbacks_ffi__bless_pointer(
+              p,
+              status
+            ),
+          /*liftString:*/ FfiConverterString.lift
+        );
+      },
+
+      unbless(ptr_: UniffiGcObject) {
+        ptr_.markDestroyed();
+      },
+
+      pointer(obj_: MlsCallbacks): UniffiHandle {
+        if ((obj_ as any)[destructorGuardSymbol] === undefined) {
+          throw new UniffiInternalError.UnexpectedNullPointer();
+        }
+        return (obj_ as any)[pointerLiteralSymbol];
+      },
+
+      clonePointer(obj_: MlsCallbacks): UniffiHandle {
+        const pointer = this.pointer(obj_);
+        return uniffiCaller.rustCall(
+          /*caller:*/ (callStatus) =>
+            nativeModule().ubrn_uniffi_react_native_mls_fn_clone_mlscallbacks(
+              pointer,
+              callStatus
+            ),
+          /*liftString:*/ FfiConverterString.lift
+        );
+      },
+
+      freePointer(pointer: UniffiHandle): void {
+        uniffiCaller.rustCall(
+          /*caller:*/ (callStatus) =>
+            nativeModule().ubrn_uniffi_react_native_mls_fn_free_mlscallbacks(
+              pointer,
+              callStatus
+            ),
+          /*liftString:*/ FfiConverterString.lift
+        );
+      },
+
+      isConcreteType(obj_: any): obj_ is MlsCallbacks {
+        return (
+          obj_[destructorGuardSymbol] &&
+          obj_[uniffiTypeNameSymbol] === 'MlsCallbacksImpl'
+        );
+      },
+    };
+  })();
+const FfiConverterTypeMlsCallbacks = new FfiConverterObjectWithCallbacks(
+  uniffiTypeMlsCallbacksImplObjectFactory
+);
+
+// Add a vtable for the callbacks that go in MlsCallbacks.
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+const uniffiCallbackInterfaceMlsCallbacks: {
+  vtable: any;
+  register: () => void;
+} = {
+  // Create the VTable using a series of closures.
+  // ts automatically converts these into C callback functions.
+  vtable: {
+    approve_proposal: (uniffiHandle: bigint, approval: Uint8Array) => {
+      const uniffiMakeCall = (): boolean => {
+        const jsCallback = FfiConverterTypeMlsCallbacks.lift(uniffiHandle);
+        return jsCallback.approveProposal(
+          FfiConverterTypeProposalApproval.lift(approval)
+        );
+      };
+      const uniffiResult = UniffiResult.ready<number>();
+      const uniffiHandleSuccess = (obj: any) => {
+        UniffiResult.writeSuccess(
+          uniffiResult,
+          FfiConverterBool.lower(obj, nativeModule().rustbuffer_alloc)
+        );
+      };
+      const uniffiHandleError = (code: number, errBuf: UniffiByteArray) => {
+        UniffiResult.writeError(uniffiResult, code, errBuf);
+      };
+      uniffiTraitInterfaceCallWithError(
+        /*makeCall:*/ uniffiMakeCall,
+        /*handleSuccess:*/ uniffiHandleSuccess,
+        /*handleError:*/ uniffiHandleError,
+        /*isErrorType:*/ MlsError.instanceOf,
+        /*lowerError:*/ FfiConverterTypeMlsError.lower.bind(
+          FfiConverterTypeMlsError
+        ),
+        /*lowerString:*/ FfiConverterString.lower.bind(FfiConverterString),
+        /*alloc:*/ nativeModule().rustbuffer_alloc
+      );
+      return uniffiResult;
+    },
+    validate_credential: (uniffiHandle: bigint, check: Uint8Array) => {
+      const uniffiMakeCall = (): boolean => {
+        const jsCallback = FfiConverterTypeMlsCallbacks.lift(uniffiHandle);
+        return jsCallback.validateCredential(
+          FfiConverterTypeCredentialCheck.lift(check)
+        );
+      };
+      const uniffiResult = UniffiResult.ready<number>();
+      const uniffiHandleSuccess = (obj: any) => {
+        UniffiResult.writeSuccess(
+          uniffiResult,
+          FfiConverterBool.lower(obj, nativeModule().rustbuffer_alloc)
+        );
+      };
+      const uniffiHandleError = (code: number, errBuf: UniffiByteArray) => {
+        UniffiResult.writeError(uniffiResult, code, errBuf);
+      };
+      uniffiTraitInterfaceCallWithError(
+        /*makeCall:*/ uniffiMakeCall,
+        /*handleSuccess:*/ uniffiHandleSuccess,
+        /*handleError:*/ uniffiHandleError,
+        /*isErrorType:*/ MlsError.instanceOf,
+        /*lowerError:*/ FfiConverterTypeMlsError.lower.bind(
+          FfiConverterTypeMlsError
+        ),
+        /*lowerString:*/ FfiConverterString.lower.bind(FfiConverterString),
+        /*alloc:*/ nativeModule().rustbuffer_alloc
+      );
+      return uniffiResult;
+    },
+    uniffi_free: (uniffiHandle: UniffiHandle): void => {
+      // this will throw a stale handle error if the handle isn't found.
+      FfiConverterTypeMlsCallbacks.drop(uniffiHandle);
+    },
+    uniffi_clone: (uniffiHandle: UniffiHandle): UniffiHandle => {
+      return FfiConverterTypeMlsCallbacks.clone(uniffiHandle);
+    },
+  },
+  register: () => {
+    nativeModule().ubrn_uniffi_react_native_mls_fn_init_callback_vtable_mlscallbacks(
+      uniffiCallbackInterfaceMlsCallbacks.vtable
+    );
+  },
+};
+
+/**
  * An MLS client: one identity on one device. Creates key packages, creates
  * and joins groups, and holds the state of all of them.
  */
 export interface MlsClientLike {
   /**
+   * Store an external pre-shared key, to inject into commits and to
+   * process commits and Welcomes that use it. Saved with the client state.
+   */
+  addExternalPsk(id: ArrayBuffer, secret: ArrayBuffer) /*throws*/ : void;
+  /**
    * The cipher suite this client uses.
    */
   cipherSuite(): number;
   /**
+   * A PKCS #10 certificate signing request (DER) for this client's
+   * signature key, signed with it. Have your CA issue a certificate from
+   * it, then pass the chain to `set_credential`.
+   */
+  createCertificateRequest(
+    subject: Array<SubjectComponent>,
+    subjectAltNames: Array<SubjectAltName>
+  ) /*throws*/ : ArrayBuffer;
+  /**
    * Create a new group with this client as its only member. When
    * `group_id` is omitted a random 32-byte id is generated.
    */
-  createGroup(groupId: ArrayBuffer | undefined) /*throws*/ : MlsGroupLike;
+  createGroup(
+    groupId: ArrayBuffer | undefined,
+    options: GroupOptions | undefined
+  ) /*throws*/ : MlsGroupLike;
+  /**
+   * The credential used for new key packages and groups.
+   */
+  credential(): Credential;
   /**
    * Delete a group's state, for example after leaving or being removed.
    * Returns false if the group was not found.
    */
   deleteGroup(groupId: ArrayBuffer): boolean;
   /**
-   * Serialize the client without its groups: signature key, settings and
-   * unused key packages. For storing each group separately: save this,
-   * and each group's [`MlsGroup::export_state`]; restore with
-   * [`MlsClient::restore`] and [`MlsClient::import_group`]. It changes when
-   * key packages are generated or used to join a group.
+   * Serialize the client without its groups. For storing each group
+   * separately: save this, and each group's [`MlsGroup::export_state`];
+   * restore with [`MlsClient::restore`] and [`MlsClient::import_group`].
+   * It changes when key packages are generated or used, and when the
+   * credential, trust anchors or pre-shared keys change.
    */
   exportClientState() /*throws*/ : ArrayBuffer;
   /**
-   * Serialize the complete client: signature key, unused key packages and
-   * every group. The bytes contain private keys: store them encrypted.
+   * Serialize the complete client: signature key, credential, unused key
+   * packages, external pre-shared keys and every group. The bytes contain
+   * private keys: store them encrypted.
    *
    * Group operations change this state (even encrypting or decrypting a
    * message advances key ratchets), so export and save it after each
@@ -1886,12 +5527,18 @@ export interface MlsClientLike {
    */
   exportState() /*throws*/ : ArrayBuffer;
   /**
+   * Ids of the stored external pre-shared keys.
+   */
+  externalPskIds(): Array<ArrayBuffer>;
+  /**
    * Generate a new key package, serialized as an MLS message. Publish it
    * (e.g. to your server) so others can add this client to groups. Each
    * key package should be used once; the private part is kept in the
    * client state until it is used to join a group.
    */
-  generateKeyPackage() /*throws*/ : KeyPackageOutput;
+  generateKeyPackage(
+    options: KeyPackageOptions | undefined
+  ) /*throws*/ : KeyPackageOutput;
   /**
    * Ids of all groups held by this client.
    */
@@ -1915,6 +5562,15 @@ export interface MlsClientLike {
     ratchetTree: ArrayBuffer | undefined
   ) /*throws*/ : MlsGroupLike;
   /**
+   * Join a group without being added, from a GroupInfo a member exported
+   * with `MlsGroup::group_info(true)`. The join is applied at once: send
+   * `commit` to the group's members. Each GroupInfo works for one join.
+   */
+  joinGroupExternal(
+    groupInfo: ArrayBuffer,
+    options: ExternalJoinOptions | undefined
+  ) /*throws*/ : ExternalJoinOutput;
+  /**
    * Number of generated key packages that have not been used yet.
    */
   keyPackageCount(): number;
@@ -1923,6 +5579,22 @@ export interface MlsClientLike {
    * long as one is alive, so every handle shares one state.
    */
   loadGroup(groupId: ArrayBuffer) /*throws*/ : MlsGroupLike;
+  /**
+   * Forget an external pre-shared key. Returns false if unknown.
+   */
+  removeExternalPsk(id: ArrayBuffer): boolean;
+  /**
+   * Use another credential for new key packages and groups. An X.509
+   * chain must certify this client's signature key, and chain to a trust
+   * anchor when some are configured. Existing groups keep the old
+   * credential until a commit with `update_credential`.
+   */
+  setCredential(credential: Credential) /*throws*/ : void;
+  /**
+   * Replace the root certificates X.509 credentials must chain to. Groups
+   * loaded afterwards use them.
+   */
+  setX509TrustAnchors(trustAnchors: Array<ArrayBuffer>) /*throws*/ : void;
   /**
    * This client's signature public key.
    */
@@ -1955,7 +5627,8 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
    * `identity` is placed in the client's basic credential and is what
    * other members see (a user id, a device id, ...). MLS does not check
    * it: your app must check that a credential belongs to who it claims,
-   * for example against your server's directory.
+   * for example against your server's directory, or use X.509
+   * credentials (see `set_credential`).
    */
   static create(
     identity: ArrayBuffer,
@@ -1990,7 +5663,51 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
-   * Restore a client from bytes returned by [`MlsClient::export_state`].
+   * [`MlsClient::create`] with app callbacks.
+   *
+   * (Separate from `create` because the JavaScript runtime cannot pass an
+   * optional callback object.)
+   */
+  static createWithCallbacks(
+    identity: ArrayBuffer,
+    cipherSuite: number,
+    options: ClientOptions | undefined = undefined,
+    callbacks: MlsCallbacks
+  ): MlsClientLike /*throws*/ {
+    return FfiConverterTypeMlsClient.lift(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_react_native_mls_fn_constructor_mlsclient_create_with_callbacks(
+            FfiConverterArrayBuffer.lower(
+              identity,
+              nativeModule().rustbuffer_alloc
+            ),
+            FfiConverterUInt16.lower(
+              cipherSuite,
+              nativeModule().rustbuffer_alloc
+            ),
+            FfiConverterOptionalTypeClientOptions.lower(
+              options,
+              nativeModule().rustbuffer_alloc
+            ),
+            FfiConverterTypeMlsCallbacks.lower(
+              callbacks,
+              nativeModule().rustbuffer_alloc
+            ),
+            callStatus
+          );
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+      )
+    );
+  }
+
+  /**
+   * Restore a client from bytes returned by [`MlsClient::export_state`]
+   * or [`MlsClient::export_client_state`].
    */
   static restore(state: ArrayBuffer): MlsClientLike /*throws*/ {
     return FfiConverterTypeMlsClient.lift(
@@ -2013,6 +5730,60 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
+   * [`MlsClient::restore`] with app callbacks.
+   */
+  static restoreWithCallbacks(
+    state: ArrayBuffer,
+    callbacks: MlsCallbacks
+  ): MlsClientLike /*throws*/ {
+    return FfiConverterTypeMlsClient.lift(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_react_native_mls_fn_constructor_mlsclient_restore_with_callbacks(
+            FfiConverterArrayBuffer.lower(
+              state,
+              nativeModule().rustbuffer_alloc
+            ),
+            FfiConverterTypeMlsCallbacks.lower(
+              callbacks,
+              nativeModule().rustbuffer_alloc
+            ),
+            callStatus
+          );
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+      )
+    );
+  }
+
+  /**
+   * Store an external pre-shared key, to inject into commits and to
+   * process commits and Welcomes that use it. Saved with the client state.
+   */
+  addExternalPsk(id: ArrayBuffer, secret: ArrayBuffer): void /*throws*/ {
+    uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_add_external_psk(
+          uniffiTypeMlsClientObjectFactory.clonePointer(this),
+          FfiConverterArrayBuffer.lower(id, nativeModule().rustbuffer_alloc),
+          FfiConverterArrayBuffer.lower(
+            secret,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+  }
+
+  /**
    * The cipher suite this client uses.
    */
   cipherSuite(): number {
@@ -2030,11 +5801,48 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
+   * A PKCS #10 certificate signing request (DER) for this client's
+   * signature key, signed with it. Have your CA issue a certificate from
+   * it, then pass the chain to `set_credential`.
+   */
+  createCertificateRequest(
+    subject: Array<SubjectComponent>,
+    subjectAltNames: Array<SubjectAltName>
+  ): ArrayBuffer /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_create_certificate_request(
+          uniffiTypeMlsClientObjectFactory.clonePointer(this),
+          FfiConverterSequenceTypeSubjectComponent.lower(
+            subject,
+            nativeModule().rustbuffer_alloc
+          ),
+          FfiConverterSequenceTypeSubjectAltName.lower(
+            subjectAltNames,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterArrayBuffer.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
    * Create a new group with this client as its only member. When
    * `group_id` is omitted a random 32-byte id is generated.
    */
   createGroup(
-    groupId: ArrayBuffer | undefined = undefined
+    groupId: ArrayBuffer | undefined = undefined,
+    options: GroupOptions | undefined = undefined
   ): MlsGroupLike /*throws*/ {
     return FfiConverterTypeMlsGroup.lift(
       uniffiCaller.rustCallWithError(
@@ -2048,12 +5856,36 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
               groupId,
               nativeModule().rustbuffer_alloc
             ),
+            FfiConverterOptionalTypeGroupOptions.lower(
+              options,
+              nativeModule().rustbuffer_alloc
+            ),
             callStatus
           );
         },
         /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
       )
     );
+  }
+
+  /**
+   * The credential used for new key packages and groups.
+   */
+  credential(): Credential {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_credential(
+          uniffiTypeMlsClientObjectFactory.clonePointer(this),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeCredential.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
   }
 
   /**
@@ -2079,11 +5911,11 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
-   * Serialize the client without its groups: signature key, settings and
-   * unused key packages. For storing each group separately: save this,
-   * and each group's [`MlsGroup::export_state`]; restore with
-   * [`MlsClient::restore`] and [`MlsClient::import_group`]. It changes when
-   * key packages are generated or used to join a group.
+   * Serialize the client without its groups. For storing each group
+   * separately: save this, and each group's [`MlsGroup::export_state`];
+   * restore with [`MlsClient::restore`] and [`MlsClient::import_group`].
+   * It changes when key packages are generated or used, and when the
+   * credential, trust anchors or pre-shared keys change.
    */
   exportClientState(): ArrayBuffer /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
@@ -2106,8 +5938,9 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
-   * Serialize the complete client: signature key, unused key packages and
-   * every group. The bytes contain private keys: store them encrypted.
+   * Serialize the complete client: signature key, credential, unused key
+   * packages, external pre-shared keys and every group. The bytes contain
+   * private keys: store them encrypted.
    *
    * Group operations change this state (even encrypting or decrypting a
    * message advances key ratchets), so export and save it after each
@@ -2134,12 +5967,34 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
+   * Ids of the stored external pre-shared keys.
+   */
+  externalPskIds(): Array<ArrayBuffer> {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_external_psk_ids(
+          uniffiTypeMlsClientObjectFactory.clonePointer(this),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterSequenceBytes.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
    * Generate a new key package, serialized as an MLS message. Publish it
    * (e.g. to your server) so others can add this client to groups. Each
    * key package should be used once; the private part is kept in the
    * client state until it is used to join a group.
    */
-  generateKeyPackage(): KeyPackageOutput /*throws*/ {
+  generateKeyPackage(
+    options: KeyPackageOptions | undefined = undefined
+  ): KeyPackageOutput /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
       /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
         FfiConverterTypeMlsError
@@ -2147,6 +6002,10 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_generate_key_package(
           uniffiTypeMlsClientObjectFactory.clonePointer(this),
+          FfiConverterOptionalTypeKeyPackageOptions.lower(
+            options,
+            nativeModule().rustbuffer_alloc
+          ),
           callStatus
         );
       },
@@ -2258,6 +6117,42 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
+   * Join a group without being added, from a GroupInfo a member exported
+   * with `MlsGroup::group_info(true)`. The join is applied at once: send
+   * `commit` to the group's members. Each GroupInfo works for one join.
+   */
+  joinGroupExternal(
+    groupInfo: ArrayBuffer,
+    options: ExternalJoinOptions | undefined = undefined
+  ): ExternalJoinOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_join_group_external(
+          uniffiTypeMlsClientObjectFactory.clonePointer(this),
+          FfiConverterArrayBuffer.lower(
+            groupInfo,
+            nativeModule().rustbuffer_alloc
+          ),
+          FfiConverterOptionalTypeExternalJoinOptions.lower(
+            options,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeExternalJoinOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
    * Number of generated key packages that have not been used yet.
    */
   keyPackageCount(): number {
@@ -2296,6 +6191,72 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
         },
         /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
       )
+    );
+  }
+
+  /**
+   * Forget an external pre-shared key. Returns false if unknown.
+   */
+  removeExternalPsk(id: ArrayBuffer): boolean {
+    return FfiConverterBool.lift(
+      uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_remove_external_psk(
+            uniffiTypeMlsClientObjectFactory.clonePointer(this),
+            FfiConverterArrayBuffer.lower(id, nativeModule().rustbuffer_alloc),
+            callStatus
+          );
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+      )
+    );
+  }
+
+  /**
+   * Use another credential for new key packages and groups. An X.509
+   * chain must certify this client's signature key, and chain to a trust
+   * anchor when some are configured. Existing groups keep the old
+   * credential until a commit with `update_credential`.
+   */
+  setCredential(credential: Credential): void /*throws*/ {
+    uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_set_credential(
+          uniffiTypeMlsClientObjectFactory.clonePointer(this),
+          FfiConverterTypeCredential.lower(
+            credential,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+  }
+
+  /**
+   * Replace the root certificates X.509 credentials must chain to. Groups
+   * loaded afterwards use them.
+   */
+  setX509TrustAnchors(trustAnchors: Array<ArrayBuffer>): void /*throws*/ {
+    uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_set_x509_trust_anchors(
+          uniffiTypeMlsClientObjectFactory.clonePointer(this),
+          FfiConverterSequenceBytes.lower(
+            trustAnchors,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
     );
   }
 
@@ -2402,29 +6363,85 @@ const FfiConverterTypeMlsClient = new FfiConverterObject(
   uniffiTypeMlsClientObjectFactory
 );
 
-// FfiConverter for ArrayBuffer | undefined
-const FfiConverterOptionalBytes = new FfiConverterOptional(
-  FfiConverterArrayBuffer
-);
-
-// FfiConverter for number | undefined
-const FfiConverterOptionalUInt32 = new FfiConverterOptional(FfiConverterUInt32);
+// FfiConverter for Array<number>
+const FfiConverterSequenceUInt16 = new FfiConverterArray(FfiConverterUInt16);
 
 // FfiConverter for Array<ArrayBuffer>
 const FfiConverterSequenceBytes = new FfiConverterArray(
   FfiConverterArrayBuffer
 );
 
-// FfiConverter for Array<Member>
-const FfiConverterSequenceTypeMember = new FfiConverterArray(
-  FfiConverterTypeMember
+// FfiConverter for ArrayBuffer | undefined
+const FfiConverterOptionalBytes = new FfiConverterOptional(
+  FfiConverterArrayBuffer
 );
 
 // FfiConverter for Array<number>
 const FfiConverterSequenceUInt32 = new FfiConverterArray(FfiConverterUInt32);
 
-// FfiConverter for Array<number>
-const FfiConverterSequenceUInt16 = new FfiConverterArray(FfiConverterUInt16);
+// FfiConverter for Array<bigint>
+const FfiConverterSequenceUInt64 = new FfiConverterArray(FfiConverterUInt64);
+
+// FfiConverter for Array<Extension>
+const FfiConverterSequenceTypeExtension = new FfiConverterArray(
+  FfiConverterTypeExtension
+);
+
+// FfiConverter for Array<Extension> | undefined
+const FfiConverterOptionalSequenceTypeExtension = new FfiConverterOptional(
+  FfiConverterSequenceTypeExtension
+);
+
+// FfiConverter for Array<CustomProposal>
+const FfiConverterSequenceTypeCustomProposal = new FfiConverterArray(
+  FfiConverterTypeCustomProposal
+);
+
+// FfiConverter for ReinitParams | undefined
+const FfiConverterOptionalTypeReinitParams = new FfiConverterOptional(
+  FfiConverterTypeReinitParams
+);
+
+// FfiConverter for number | undefined
+const FfiConverterOptionalUInt32 = new FfiConverterOptional(FfiConverterUInt32);
+
+// FfiConverter for Array<Member>
+const FfiConverterSequenceTypeMember = new FfiConverterArray(
+  FfiConverterTypeMember
+);
+
+// FfiConverter for ReinitInfo | undefined
+const FfiConverterOptionalTypeReinitInfo = new FfiConverterOptional(
+  FfiConverterTypeReinitInfo
+);
+
+// FfiConverter for bigint | undefined
+const FfiConverterOptionalUInt64 = new FfiConverterOptional(FfiConverterUInt64);
+
+// FfiConverter for Array<SubjectComponent>
+const FfiConverterSequenceTypeSubjectComponent = new FfiConverterArray(
+  FfiConverterTypeSubjectComponent
+);
+
+// FfiConverter for Array<SubjectAltName>
+const FfiConverterSequenceTypeSubjectAltName = new FfiConverterArray(
+  FfiConverterTypeSubjectAltName
+);
+
+// FfiConverter for GroupOptions | undefined
+const FfiConverterOptionalTypeGroupOptions = new FfiConverterOptional(
+  FfiConverterTypeGroupOptions
+);
+
+// FfiConverter for KeyPackageOptions | undefined
+const FfiConverterOptionalTypeKeyPackageOptions = new FfiConverterOptional(
+  FfiConverterTypeKeyPackageOptions
+);
+
+// FfiConverter for ExternalJoinOptions | undefined
+const FfiConverterOptionalTypeExternalJoinOptions = new FfiConverterOptional(
+  FfiConverterTypeExternalJoinOptions
+);
 
 // FfiConverter for ClientOptions | undefined
 const FfiConverterOptionalTypeClientOptions = new FfiConverterOptional(
@@ -2454,14 +6471,6 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
-    nativeModule().ubrn_uniffi_react_native_mls_checksum_func_crypto_provider() !==
-    43267
-  ) {
-    throw new UniffiInternalError.ApiChecksumMismatch(
-      'uniffi_react_native_mls_checksum_func_crypto_provider'
-    );
-  }
-  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_func_native_version() !==
     44227
   ) {
@@ -2478,19 +6487,59 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlscallbacks_approve_proposal() !==
+    48598
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlscallbacks_approve_proposal'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlscallbacks_validate_credential() !==
+    63514
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlscallbacks_validate_credential'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_constructor_mlsclient_create() !==
-    59884
+    50867
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_constructor_mlsclient_create'
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_constructor_mlsclient_create_with_callbacks() !==
+    30074
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_constructor_mlsclient_create_with_callbacks'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_constructor_mlsclient_restore() !==
-    44438
+    28457
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_constructor_mlsclient_restore'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_constructor_mlsclient_restore_with_callbacks() !==
+    35369
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_constructor_mlsclient_restore_with_callbacks'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_add_external_psk() !==
+    16691
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsclient_add_external_psk'
     );
   }
   if (
@@ -2502,11 +6551,27 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_create_certificate_request() !==
+    18544
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsclient_create_certificate_request'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_create_group() !==
-    49556
+    60284
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_create_group'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_credential() !==
+    27231
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsclient_credential'
     );
   }
   if (
@@ -2519,7 +6584,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_export_client_state() !==
-    58522
+    14857
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_export_client_state'
@@ -2527,15 +6592,23 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_export_state() !==
-    4447
+    32209
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_export_state'
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_external_psk_ids() !==
+    15469
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsclient_external_psk_ids'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_generate_key_package() !==
-    3847
+    31604
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_generate_key_package'
@@ -2574,6 +6647,14 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_join_group_external() !==
+    18600
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsclient_join_group_external'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_key_package_count() !==
     42713
   ) {
@@ -2590,6 +6671,30 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_remove_external_psk() !==
+    37486
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsclient_remove_external_psk'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_set_credential() !==
+    25465
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsclient_set_credential'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_set_x509_trust_anchors() !==
+    1458
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsclient_set_x509_trust_anchors'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_signature_public_key() !==
     4579
   ) {
@@ -2599,10 +6704,26 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_add_members() !==
-    26146
+    55742
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_add_members'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_branch() !==
+    53053
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_branch'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_cipher_suite() !==
+    44283
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_cipher_suite'
     );
   }
   if (
@@ -2615,10 +6736,18 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_commit() !==
-    54537
+    2869
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_commit'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_commit_with() !==
+    32279
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_commit_with'
     );
   }
   if (
@@ -2670,11 +6799,27 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_group_context_extensions() !==
+    50174
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_group_context_extensions'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_group_id() !==
     35483
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_group_id'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_group_info() !==
+    52892
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_group_info'
     );
   }
   if (
@@ -2686,8 +6831,24 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_join_branch() !==
+    25243
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_join_branch'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_join_reinit() !==
+    55270
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_join_reinit'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_members() !==
-    9182
+    4950
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_members'
@@ -2710,11 +6871,51 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_pending_reinit() !==
+    27804
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_pending_reinit'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_process_message() !==
-    41189
+    59009
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_process_message'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_add() !==
+    45782
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_propose_add'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_custom() !==
+    27352
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_propose_custom'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_external_psk() !==
+    1169
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_propose_external_psk'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_group_context_extensions() !==
+    17805
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_propose_group_context_extensions'
     );
   }
   if (
@@ -2726,13 +6927,63 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_reinit() !==
+    38516
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_propose_reinit'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_remove() !==
+    51989
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_propose_remove'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_resumption_psk() !==
+    26799
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_propose_resumption_psk'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_propose_update() !==
+    14055
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_propose_update'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_reinit_commit() !==
+    52419
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_reinit_commit'
+    );
+  }
+  if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_reinit_key_package() !==
+    50458
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsgroup_reinit_key_package'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_remove_members() !==
-    43004
+    32050
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_remove_members'
     );
   }
+
+  uniffiCallbackInterfaceMlsCallbacks.register();
 }
 
 export default Object.freeze({
@@ -2740,15 +6991,34 @@ export default Object.freeze({
   converters: {
     FfiConverterTypeClientOptions,
     FfiConverterTypeCommitBundle,
+    FfiConverterTypeCommitParams,
+    FfiConverterTypeCredential,
+    FfiConverterTypeCredentialCheck,
+    FfiConverterTypeCustomProposal,
     FfiConverterTypeEncryptOutput,
+    FfiConverterTypeExtension,
+    FfiConverterTypeExternalJoinOptions,
+    FfiConverterTypeExternalJoinOutput,
+    FfiConverterTypeGroupOptions,
+    FfiConverterTypeKeyPackageOptions,
     FfiConverterTypeKeyPackageOutput,
     FfiConverterTypeMember,
+    FfiConverterTypeMemberInfo,
     FfiConverterTypeMergeOutput,
+    FfiConverterTypeMlsCallbacks,
     FfiConverterTypeMlsClient,
     FfiConverterTypeMlsError,
     FfiConverterTypeMlsGroup,
+    FfiConverterTypeNewGroupOutput,
     FfiConverterTypeProcessOutput,
     FfiConverterTypeProcessedMessage,
+    FfiConverterTypeProposal,
+    FfiConverterTypeProposalApproval,
     FfiConverterTypeProposalOutput,
+    FfiConverterTypeProposalSender,
+    FfiConverterTypeReinitInfo,
+    FfiConverterTypeReinitParams,
+    FfiConverterTypeSubjectAltName,
+    FfiConverterTypeSubjectComponent,
   },
 });

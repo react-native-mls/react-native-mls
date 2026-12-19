@@ -49,7 +49,9 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ios-xcframework
-          path: build
+          # A single-directory artifact holds the directory's contents, so
+          # download it into the xcframework's own folder.
+          path: build/ReactNativeMlsFramework.xcframework
 
       - name: Build JS
         run: yarn prepare
@@ -58,7 +60,6 @@ jobs:
         run: |
           npm pack --dry-run 2>&1 | tee pack.txt
           grep -q 'build/ReactNativeMlsFramework.xcframework/Info.plist' pack.txt
-          grep -q 'build/ReactNativeMlsFrameworkAwsLc.xcframework/Info.plist' pack.txt
           for abi in arm64-v8a armeabi-v7a x86 x86_64; do
             grep -q "android/src/main/jniLibs/$abi/libreact_native_mls.a" pack.txt
           done

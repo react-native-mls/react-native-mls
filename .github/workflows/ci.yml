@@ -44,11 +44,8 @@ jobs:
         working-directory: rust
         run: |
           cargo fmt --check
-          # Both crypto providers: RustCrypto (default) and AWS-LC (iOS opt-in).
           cargo clippy --all-targets -- -D warnings
-          cargo clippy --all-targets --no-default-features --features aws-lc -- -D warnings
           cargo test
-          cargo test --no-default-features --features aws-lc
 
       - name: Generate Node bindings for the JS tests
         run: yarn test:bindings
@@ -152,15 +149,8 @@ jobs:
   example-ios:
     needs: native
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # The iOS crypto provider; MlsNative.podspec reads it from the env.
-        provider: [rustcrypto, aws-lc]
-    name: example-ios (${{ matrix.provider }})
     env:
       XCODE_VERSION: 26
-      REACT_NATIVE_MLS_CRYPTO_PROVIDER: ${{ matrix.provider }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -172,7 +162,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ios-xcframework
-          path: build
+          # A single-directory artifact holds the directory's contents, so
+          # download it into the xcframework's own folder.
+          path: build/ReactNativeMlsFramework.xcframework
+
+      - name: Check the iOS xcframework
+        run: test -f build/ReactNativeMlsFramework.xcframework/Info.plist
 
       - name: Use appropriate Xcode version
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -209,7 +204,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-ios-${{ matrix.provider }}
+          name: e2e-ios
           path: example/e2e/output
           # Maestro writes its screenshots under a hidden .maestro folder.
           include-hidden-files: true

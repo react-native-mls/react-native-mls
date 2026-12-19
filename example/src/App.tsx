@@ -1,10 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text } from 'react-native';
-import {
-  cryptoProvider,
-  isAvailable,
-  nativeVersion,
-} from '@react-native-mls/react-native-mls';
+import { isAvailable, nativeVersion } from '@react-native-mls/react-native-mls';
 import { runDemo } from './demo';
 
 export default function App() {
@@ -16,7 +12,7 @@ export default function App() {
       return;
     }
     const log = (line: string) => setLines((prev) => [...prev, line]);
-    log(`react-native-mls native ${nativeVersion()} (${cryptoProvider()})`);
+    log(`react-native-mls native ${nativeVersion()}`);
     runDemo(log).catch((e) => log(`Error: ${String(e)}`));
   }, []);
 
