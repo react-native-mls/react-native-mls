@@ -1,5 +1,11 @@
-import { type BytesLike, toArrayBuffer, toBytes, utf8Decode } from './bytes';
-import { call } from './errors';
+import {
+  type BytesLike,
+  toArrayBuffer,
+  toBytes,
+  toHex,
+  utf8Decode,
+} from './bytes';
+import { call, MlsError } from './errors';
 import { getBindings, type NativeBindings } from './native';
 import type * as Gen from './generated/react_native_mls';
 
@@ -108,6 +114,10 @@ export interface ProposalApproval {
   outgoing: boolean;
   /** Leaf index of the committer; absent for an external join. */
   committerIndex?: number;
+  /** The group's members before the commit. */
+  members: Member[];
+  /** The group context extensions before the commit. */
+  groupContextExtensions: Extension[];
   proposal: Proposal;
   sender: ProposalSender;
   /** True if the proposal was sent on its own before the commit. */
@@ -123,9 +133,11 @@ export interface CredentialCheck {
 }
 
 /**
- * App callbacks. They run synchronously during group operations and must
- * not call this library. A callback that throws rejects what it was asked
- * about (the operation fails with code `REJECTED`).
+ * App callbacks. They run synchronously in the middle of a group operation,
+ * so they can't call this library: calls from them throw `INVALID_STATE`.
+ * Use the members and extensions they are given instead. A callback that
+ * throws rejects what it was asked about (the operation fails with code
+ * `REJECTED`).
  */
 export interface MlsCallbacks {
   /**
@@ -139,8 +151,8 @@ export interface MlsCallbacks {
   /**
    * Accept or reject a member's credential, after the library's own checks
    * (for X.509: chains to a trust anchor, valid at the commit's time,
-   * certifies the member's key). Called for members being added or joining, and when a member
-   * changes its credential. Default: accept.
+   * certifies the member's key). Called for members being added or
+   * joining, and when a member changes its credential. Default: accept.
    */
   validateCredential?(check: CredentialCheck): boolean;
 }
@@ -223,7 +235,7 @@ export interface JoinResult extends GroupResult {
 }
 
 /** A group joined by external commit. */
-export interface ExternalJoinResult extends JoinResult {
+export interface ExternalJoinResult extends GroupResult {
   /** Send to the group's members. The join is already applied locally. */
   commit: Uint8Array;
 }
@@ -395,27 +407,29 @@ function toExtensions(list: ExtensionInput[] | undefined): Gen.Extension[] {
   }));
 }
 
+/** Fails to compile when a switch misses a variant. */
+function unreachable(value: never): never {
+  throw new Error(`unexpected value ${String(value)}`);
+}
+
 function credential(c: Gen.Credential): Credential {
-  const inner = c.inner as Record<string, unknown>;
+  const T = getBindings().Credential_Tags;
   switch (c.tag) {
-    case 'Basic':
-      return {
-        type: 'basic',
-        identity: toBytes(inner.identity as ArrayBuffer),
-      };
-    case 'X509':
+    case T.Basic:
+      return { type: 'basic', identity: toBytes(c.inner.identity) };
+    case T.X509:
       return {
         type: 'x509',
-        certificateChain: (inner.certificateChain as ArrayBuffer[]).map(
-          toBytes
-        ),
+        certificateChain: c.inner.certificateChain.map(toBytes),
       };
-    default:
+    case T.Other:
       return {
         type: 'other',
-        credentialType: inner.credentialType as number,
-        data: toBytes(inner.data as ArrayBuffer),
+        credentialType: c.inner.credentialType,
+        data: toBytes(c.inner.data),
       };
+    default:
+      return unreachable(c);
   }
 }
 
@@ -429,13 +443,7 @@ function memberInfo(m: Gen.MemberInfo): MemberInfo {
 }
 
 function member(m: Gen.Member): Member {
-  return {
-    index: m.index,
-    identity: toBytes(m.identity),
-    signatureKey: toBytes(m.signatureKey),
-    credential: credential(m.credential),
-    extensions: extensions(m.extensions),
-  };
+  return { index: m.index, ...memberInfo(m) };
 }
 
 function reinitInfo(r: Gen.ReinitInfo): ReinitInfo {
@@ -447,61 +455,53 @@ function reinitInfo(r: Gen.ReinitInfo): ReinitInfo {
 }
 
 function proposal(p: Gen.Proposal): Proposal {
-  const inner = (p as { inner?: unknown }).inner as Record<string, unknown>;
+  const T = getBindings().Proposal_Tags;
   switch (p.tag) {
-    case 'Add':
-      return {
-        type: 'add',
-        member: memberInfo(inner.member as Gen.MemberInfo),
-      };
-    case 'Update':
-      return {
-        type: 'update',
-        member: memberInfo(inner.member as Gen.MemberInfo),
-      };
-    case 'Remove':
-      return { type: 'remove', index: inner.index as number };
-    case 'ExternalPsk':
-      return { type: 'externalPsk', id: toBytes(inner.id as ArrayBuffer) };
-    case 'ResumptionPsk':
+    case T.Add:
+      return { type: 'add', member: memberInfo(p.inner.member) };
+    case T.Update:
+      return { type: 'update', member: memberInfo(p.inner.member) };
+    case T.Remove:
+      return { type: 'remove', index: p.inner.index };
+    case T.ExternalPsk:
+      return { type: 'externalPsk', id: toBytes(p.inner.id) };
+    case T.ResumptionPsk:
       return {
         type: 'resumptionPsk',
-        groupId: toBytes(inner.groupId as ArrayBuffer),
-        epoch: Number(inner.epoch as bigint),
+        groupId: toBytes(p.inner.groupId),
+        epoch: Number(p.inner.epoch),
       };
-    case 'Reinit':
-      return {
-        type: 'reinit',
-        reinit: reinitInfo(inner.reinit as Gen.ReinitInfo),
-      };
-    case 'GroupContextExtensions':
+    case T.Reinit:
+      return { type: 'reinit', reinit: reinitInfo(p.inner.reinit) };
+    case T.ExternalInit:
+      return { type: 'externalInit' };
+    case T.GroupContextExtensions:
       return {
         type: 'groupContextExtensions',
-        extensions: extensions(inner.extensions as Gen.Extension[]),
+        extensions: extensions(p.inner.extensions),
       };
-    case 'Custom': {
-      const custom = inner.proposal as Gen.CustomProposal;
+    case T.Custom:
       return {
         type: 'custom',
-        proposalType: custom.proposalType,
-        data: toBytes(custom.data),
+        proposalType: p.inner.proposal.proposalType,
+        data: toBytes(p.inner.proposal.data),
       };
-    }
     default:
-      return { type: 'externalInit' };
+      return unreachable(p);
   }
 }
 
 function proposalSender(s: Gen.ProposalSender): ProposalSender {
-  const inner = (s as { inner?: unknown }).inner as
-    { index?: number } | undefined;
+  const T = getBindings().ProposalSender_Tags;
   switch (s.tag) {
-    case 'Member':
-      return { type: 'member', index: inner!.index! };
-    case 'External':
-      return { type: 'external', index: inner!.index! };
-    default:
+    case T.Member:
+      return { type: 'member', index: s.inner.index };
+    case T.External:
+      return { type: 'external', index: s.inner.index };
+    case T.NewMember:
       return { type: 'newMember' };
+    default:
+      return unreachable(s);
   }
 }
 
@@ -522,46 +522,101 @@ function proposalResult(out: Gen.ProposalOutput): ProposalResult {
   };
 }
 
-function positiveInteger(name: string, value: number): number {
-  if (!Number.isInteger(value) || value < 0) {
-    throw new RangeError(`${name} must be a non-negative integer`);
+function integer(
+  name: string,
+  value: number,
+  min: number,
+  max: number
+): number {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new RangeError(`${name} must be an integer from ${min} to ${max}`);
   }
   return value;
 }
 
+/** For Rust `u16` parameters. */
 function uint16(name: string, value: number): number {
-  if (!Number.isInteger(value) || value < 0 || value > 0xffff) {
-    throw new RangeError(`${name} must be an integer from 0 to 65535`);
-  }
-  return value;
+  return integer(name, value, 0, 0xffff);
+}
+
+/** For Rust `u32` parameters. */
+function uint32(name: string, value: number, min = 0): number {
+  return integer(name, value, min, 0xffffffff);
+}
+
+/** For Rust `u64` parameters, within the integers JavaScript represents exactly. */
+function uint64(name: string, value: number): bigint {
+  return BigInt(integer(name, value, 0, Number.MAX_SAFE_INTEGER));
 }
 
 function optionalBuffer(value: BytesLike | undefined): ArrayBuffer | undefined {
   return value === undefined ? undefined : toArrayBuffer(value);
 }
 
-const SUBJECT_TAGS: Record<SubjectField, string> = {
-  commonName: 'CommonName',
-  surname: 'Surname',
-  serialNumber: 'SerialNumber',
-  countryName: 'CountryName',
-  locality: 'Locality',
-  state: 'State',
-  streetAddress: 'StreetAddress',
-  organizationName: 'OrganizationName',
-  organizationalUnit: 'OrganizationalUnit',
-  title: 'Title',
-  givenName: 'GivenName',
-  emailAddress: 'EmailAddress',
-  userId: 'UserId',
-  domainComponent: 'DomainComponent',
-  initials: 'Initials',
-  generationQualifier: 'GenerationQualifier',
-};
+function subjectComponent(
+  native: NativeBindings,
+  field: SubjectField,
+  value: string
+): Gen.SubjectComponent {
+  const C = native.SubjectComponent;
+  const inner = { value };
+  switch (field) {
+    case 'commonName':
+      return C.CommonName.new(inner);
+    case 'surname':
+      return C.Surname.new(inner);
+    case 'serialNumber':
+      return C.SerialNumber.new(inner);
+    case 'countryName':
+      return C.CountryName.new(inner);
+    case 'locality':
+      return C.Locality.new(inner);
+    case 'state':
+      return C.State.new(inner);
+    case 'streetAddress':
+      return C.StreetAddress.new(inner);
+    case 'organizationName':
+      return C.OrganizationName.new(inner);
+    case 'organizationalUnit':
+      return C.OrganizationalUnit.new(inner);
+    case 'title':
+      return C.Title.new(inner);
+    case 'givenName':
+      return C.GivenName.new(inner);
+    case 'emailAddress':
+      return C.EmailAddress.new(inner);
+    case 'userId':
+      return C.UserId.new(inner);
+    case 'domainComponent':
+      return C.DomainComponent.new(inner);
+    case 'initials':
+      return C.Initials.new(inner);
+    case 'generationQualifier':
+      return C.GenerationQualifier.new(inner);
+    default:
+      throw new RangeError(`unknown subject field ${String(field)}`);
+  }
+}
 
-const SAN_TAGS = { email: 'Email', uri: 'Uri', dns: 'Dns', ip: 'Ip' } as const;
-
-type EnumFactory = Record<string, { new: (inner: object) => unknown }>;
+function subjectAltName(
+  native: NativeBindings,
+  type: 'email' | 'uri' | 'dns' | 'ip',
+  value: string
+): Gen.SubjectAltName {
+  const N = native.SubjectAltName;
+  switch (type) {
+    case 'email':
+      return N.Email.new({ value });
+    case 'uri':
+      return N.Uri.new({ value });
+    case 'dns':
+      return N.Dns.new({ value });
+    case 'ip':
+      return N.Ip.new({ value });
+    default:
+      throw new RangeError(`unknown subject alt name type ${String(type)}`);
+  }
+}
 
 /** Wrap the app's callbacks for the native side. */
 function nativeCallbacks(
@@ -575,6 +630,8 @@ function nativeCallbacks(
         groupId: toBytes(a.groupId),
         epoch: Number(a.epoch),
         outgoing: a.outgoing,
+        members: a.members.map(member),
+        groupContextExtensions: extensions(a.groupContextExtensions),
         proposal: proposal(a.proposal),
         sender: proposalSender(a.sender),
         byReference: a.byReference,
@@ -623,17 +680,16 @@ export class MlsClient {
     options: CreateClientOptions = {}
   ): MlsClient {
     const native = getBindings();
-    const lifetime = positiveInteger(
-      'keyPackageLifetimeSeconds',
-      options.keyPackageLifetimeSeconds ?? 90 * 24 * 60 * 60
-    );
     const settings: Gen.ClientOptions = {
-      maxEpochRetention: positiveInteger(
+      maxEpochRetention: uint32(
         'maxEpochRetention',
         options.maxEpochRetention ?? 3
       ),
       useRatchetTreeExtension: options.useRatchetTreeExtension ?? true,
-      keyPackageLifetimeSeconds: BigInt(lifetime),
+      keyPackageLifetimeSeconds: uint64(
+        'keyPackageLifetimeSeconds',
+        options.keyPackageLifetimeSeconds ?? 90 * 24 * 60 * 60
+      ),
       extensionTypes: (options.extensionTypes ?? []).map((t) =>
         uint16('extension type', t)
       ),
@@ -705,20 +761,20 @@ export class MlsClient {
   }
 
   get identity(): Uint8Array {
-    return toBytes(this.inner.identity());
+    return toBytes(call(this.native, () => this.inner.identity()));
   }
 
   get signaturePublicKey(): Uint8Array {
-    return toBytes(this.inner.signaturePublicKey());
+    return toBytes(call(this.native, () => this.inner.signaturePublicKey()));
   }
 
   get cipherSuite(): number {
-    return this.inner.cipherSuite();
+    return call(this.native, () => this.inner.cipherSuite());
   }
 
   /** The credential used for new key packages and groups. */
   get credential(): Credential {
-    return credential(this.inner.credential());
+    return credential(call(this.native, () => this.inner.credential()));
   }
 
   /**
@@ -754,20 +810,12 @@ export class MlsClient {
    * Have your CA issue a certificate from it, then call `setCredential()`.
    */
   createCertificateRequest(options: CertificateRequestOptions): Uint8Array {
-    const subject = options.subject.map((c) => {
-      const tag = SUBJECT_TAGS[c.type];
-      if (!tag) throw new RangeError(`unknown subject field ${c.type}`);
-      return (this.native.SubjectComponent as unknown as EnumFactory)[tag]!.new(
-        { value: c.value }
-      ) as Gen.SubjectComponent;
-    });
-    const names = (options.subjectAltNames ?? []).map((n) => {
-      const tag = SAN_TAGS[n.type];
-      if (!tag) throw new RangeError(`unknown subject alt name type ${n.type}`);
-      return (this.native.SubjectAltName as unknown as EnumFactory)[tag]!.new({
-        value: n.value,
-      }) as Gen.SubjectAltName;
-    });
+    const subject = options.subject.map((c) =>
+      subjectComponent(this.native, c.type, c.value)
+    );
+    const names = (options.subjectAltNames ?? []).map((n) =>
+      subjectAltName(this.native, n.type, n.value)
+    );
     return toBytes(
       call(this.native, () =>
         this.inner.createCertificateRequest(subject, names)
@@ -788,11 +836,12 @@ export class MlsClient {
 
   /** Forget an external pre-shared key. Returns false if unknown. */
   removeExternalPsk(id: BytesLike): boolean {
-    return this.inner.removeExternalPsk(toArrayBuffer(id));
+    const psk = toArrayBuffer(id);
+    return call(this.native, () => this.inner.removeExternalPsk(psk));
   }
 
   externalPskIds(): Uint8Array[] {
-    return this.inner.externalPskIds().map(toBytes);
+    return call(this.native, () => this.inner.externalPskIds()).map(toBytes);
   }
 
   /**
@@ -816,20 +865,22 @@ export class MlsClient {
     count: number,
     options: KeyPackageOptions = {}
   ): KeyPackagesResult {
-    positiveInteger('count', count);
-    const keyPackages: Uint8Array[] = [];
-    let clientState = this.exportClientState();
-    for (let i = 0; i < count; i++) {
-      const out = this.generateKeyPackage(options);
-      keyPackages.push(out.keyPackage);
-      clientState = out.clientState;
-    }
-    return { keyPackages, clientState };
+    const n = uint32('count', count);
+    const out = call(this.native, () =>
+      this.inner.generateKeyPackages(n, {
+        keyPackageExtensions: toExtensions(options.keyPackageExtensions),
+        leafNodeExtensions: toExtensions(options.leafNodeExtensions),
+      })
+    );
+    return {
+      keyPackages: out.keyPackages.map(toBytes),
+      clientState: toBytes(out.clientState),
+    };
   }
 
   /** Key packages generated but not yet used to join a group. */
   get keyPackageCount(): number {
-    return this.inner.keyPackageCount();
+    return call(this.native, () => this.inner.keyPackageCount());
   }
 
   /** Create a group with this client as the only member. */
@@ -884,7 +935,7 @@ export class MlsClient {
       opts.ratchetTree = toArrayBuffer(options.ratchetTree);
     }
     if (options.removeIndex !== undefined) {
-      opts.removeIndex = positiveInteger('removeIndex', options.removeIndex);
+      opts.removeIndex = uint32('removeIndex', options.removeIndex);
     }
     if (options.authenticatedData !== undefined) {
       opts.authenticatedData = toArrayBuffer(options.authenticatedData);
@@ -892,12 +943,11 @@ export class MlsClient {
     const out = call(this.native, () =>
       this.inner.joinGroupExternal(toArrayBuffer(groupInfo), opts)
     );
-    const group = new MlsGroup(this.native, out.group as NativeGroup);
+    const group = new MlsGroup(this.native, out.group);
     return {
       group,
       commit: toBytes(out.commit),
       groupState: group.exportState(),
-      clientState: this.exportClientState(),
     };
   }
 
@@ -913,12 +963,13 @@ export class MlsClient {
   }
 
   groupIds(): Uint8Array[] {
-    return this.inner.groupIds().map(toBytes);
+    return call(this.native, () => this.inner.groupIds()).map(toBytes);
   }
 
   /** Forget a group, e.g. after leaving it. Returns false if unknown. */
   deleteGroup(groupId: BytesLike): boolean {
-    return this.inner.deleteGroup(toArrayBuffer(groupId));
+    const id = toArrayBuffer(groupId);
+    return call(this.native, () => this.inner.deleteGroup(id));
   }
 
   /**
@@ -947,7 +998,7 @@ export class MlsGroup {
   ) {}
 
   get groupId(): Uint8Array {
-    return toBytes(this.inner.groupId());
+    return toBytes(call(this.native, () => this.inner.groupId()));
   }
 
   /**
@@ -961,25 +1012,27 @@ export class MlsGroup {
 
   /** Increases by one with every applied commit. */
   get epoch(): number {
-    return Number(this.inner.epoch());
+    return Number(call(this.native, () => this.inner.epoch()));
   }
 
   get cipherSuite(): number {
-    return this.inner.cipherSuite();
+    return call(this.native, () => this.inner.cipherSuite());
   }
 
   /** The local member's leaf index. */
   get ownIndex(): number {
-    return this.inner.ownIndex();
+    return call(this.native, () => this.inner.ownIndex());
   }
 
   members(): Member[] {
-    return this.inner.members().map(member);
+    return call(this.native, () => this.inner.members()).map(member);
   }
 
   /** The group context extensions all members agreed on. */
   groupContextExtensions(): Extension[] {
-    return extensions(this.inner.groupContextExtensions());
+    return extensions(
+      call(this.native, () => this.inner.groupContextExtensions())
+    );
   }
 
   /**
@@ -988,7 +1041,7 @@ export class MlsGroup {
    * `joinReinit`.
    */
   pendingReinit(): ReinitInfo | undefined {
-    const r = this.inner.pendingReinit();
+    const r = call(this.native, () => this.inner.pendingReinit());
     return r === undefined ? undefined : reinitInfo(r);
   }
 
@@ -1040,42 +1093,41 @@ export class MlsGroup {
   }
 
   private processed(result: Gen.ProcessedMessage): ProcessedMessage {
-    const inner = (result as { inner?: unknown }).inner as Record<
-      string,
-      unknown
-    >;
+    const T = this.native.ProcessedMessage_Tags;
     switch (result.tag) {
-      case 'Application': {
-        const data = toBytes(inner.data as ArrayBuffer);
+      case T.Application: {
+        const data = toBytes(result.inner.data);
         return {
           type: 'application',
-          sender: member(inner.sender as Gen.Member),
+          sender: member(result.inner.sender),
           data,
-          authenticatedData: toBytes(inner.authenticatedData as ArrayBuffer),
+          authenticatedData: toBytes(result.inner.authenticatedData),
           text: () => utf8Decode(data),
         };
       }
-      case 'Commit': {
+      case T.Commit: {
+        const { committerIndex, epoch, removedSelf, external, reinit } =
+          result.inner;
         const out: ProcessedMessage = {
           type: 'commit',
-          committerIndex: inner.committerIndex as number,
-          epoch: Number(inner.epoch as bigint),
-          removedSelf: inner.removedSelf as boolean,
-          external: inner.external as boolean,
+          committerIndex,
+          epoch: Number(epoch),
+          removedSelf,
+          external,
         };
-        if (inner.reinit !== undefined) {
-          out.reinit = reinitInfo(inner.reinit as Gen.ReinitInfo);
-        }
+        if (reinit !== undefined) out.reinit = reinitInfo(reinit);
         return out;
       }
-      case 'Proposal':
+      case T.Proposal:
         return {
           type: 'proposal',
-          sender: proposalSender(inner.sender as Gen.ProposalSender),
-          proposal: proposal(inner.proposal as Gen.Proposal),
+          sender: proposalSender(result.inner.sender),
+          proposal: proposal(result.inner.proposal),
         };
-      default:
+      case T.Other:
         return { type: 'other' };
+      default:
+        return unreachable(result);
     }
   }
 
@@ -1087,10 +1139,10 @@ export class MlsGroup {
   commit(options: CommitOptions = {}): CommitBundle {
     const params: Gen.CommitParams = {
       add: (options.add ?? []).map(toArrayBuffer),
-      remove: (options.remove ?? []).map((i) => positiveInteger('index', i)),
+      remove: (options.remove ?? []).map((i) => uint32('index', i)),
       externalPsks: (options.externalPsks ?? []).map(toArrayBuffer),
       resumptionPskEpochs: (options.resumptionPskEpochs ?? []).map((e) =>
-        BigInt(positiveInteger('epoch', e))
+        uint64('epoch', e)
       ),
       customProposals: (options.customProposals ?? []).map((p) => ({
         proposalType: uint16('proposal type', p.proposalType),
@@ -1137,16 +1189,24 @@ export class MlsGroup {
 
   /** Remove members by leaf index (see `members()`). */
   removeMembers(indexes: number[]): CommitBundle {
-    indexes.forEach((i) => positiveInteger('index', i));
+    indexes.forEach((i) => uint32('index', i));
     return bundle(call(this.native, () => this.inner.removeMembers(indexes)));
   }
 
   /** Remove the members whose identity matches. */
   removeMembersByIdentity(identities: BytesLike[]): CommitBundle {
-    const wanted = identities.map((i) => toBytes(toArrayBuffer(i)));
-    const indexes = this.members()
-      .filter((m) => wanted.some((w) => equal(w, m.identity)))
-      .map((m) => m.index);
+    const members = this.members();
+    const indexes = identities.map((input) => {
+      const identity = toBytes(toArrayBuffer(input));
+      const found = members.find((m) => equal(identity, m.identity));
+      if (!found) {
+        throw new MlsError(
+          'INVALID_INPUT',
+          `no member with identity ${utf8Decode(identity)} (hex ${toHex(identity)})`
+        );
+      }
+      return found.index;
+    });
     return this.removeMembers(indexes);
   }
 
@@ -1171,7 +1231,7 @@ export class MlsGroup {
 
   /** Propose removing a member by leaf index. */
   proposeRemove(index: number): ProposalResult {
-    positiveInteger('index', index);
+    uint32('index', index);
     return proposalResult(
       call(this.native, () => this.inner.proposeRemove(index))
     );
@@ -1195,7 +1255,7 @@ export class MlsGroup {
    * member must still hold (see `maxEpochRetention`).
    */
   proposeResumptionPsk(epoch: number): ProposalResult {
-    const e = BigInt(positiveInteger('epoch', epoch));
+    const e = uint64('epoch', epoch);
     return proposalResult(
       call(this.native, () => this.inner.proposeResumptionPsk(e))
     );
@@ -1231,7 +1291,7 @@ export class MlsGroup {
   }
 
   get hasPendingCommit(): boolean {
-    return this.inner.hasPendingCommit();
+    return call(this.native, () => this.inner.hasPendingCommit());
   }
 
   /** Apply your own pending commit, moving the group to the next epoch. */
@@ -1282,9 +1342,9 @@ export class MlsGroup {
   joinBranch(
     welcome: BytesLike,
     options: { ratchetTree?: BytesLike } = {}
-  ): GroupResult {
+  ): JoinResult {
     const tree = optionalBuffer(options.ratchetTree);
-    return this.wrap(
+    return this.joined(
       call(this.native, () =>
         this.inner.joinBranch(toArrayBuffer(welcome), tree)
       )
@@ -1316,13 +1376,20 @@ export class MlsGroup {
   joinReinit(
     welcome: BytesLike,
     options: { ratchetTree?: BytesLike } = {}
-  ): GroupResult {
+  ): JoinResult {
     const tree = optionalBuffer(options.ratchetTree);
-    return this.wrap(
+    return this.joined(
       call(this.native, () =>
         this.inner.joinReinit(toArrayBuffer(welcome), tree)
       )
     );
+  }
+
+  private joined(out: Gen.JoinOutput): JoinResult {
+    return {
+      ...this.wrap(out.group),
+      clientState: toBytes(out.clientState),
+    };
   }
 
   private wrap(inner: NativeGroup): GroupResult {
@@ -1331,7 +1398,7 @@ export class MlsGroup {
   }
 
   private newGroup(out: Gen.NewGroupOutput): NewGroupResult {
-    const result: NewGroupResult = this.wrap(out.group as NativeGroup);
+    const result: NewGroupResult = this.wrap(out.group);
     if (out.welcome !== undefined) result.welcome = toBytes(out.welcome);
     if (out.ratchetTree !== undefined) {
       result.ratchetTree = toBytes(out.ratchetTree);
@@ -1348,7 +1415,7 @@ export class MlsGroup {
     context: BytesLike,
     length: number
   ): Uint8Array {
-    positiveInteger('length', length);
+    uint32('length', length, 1);
     return toBytes(
       call(this.native, () =>
         this.inner.exportSecret(

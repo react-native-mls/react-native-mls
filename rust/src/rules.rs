@@ -1,6 +1,7 @@
 //! App hooks into mls-rs: proposal approval (`MlsRules`) and credential
 //! validation (`IdentityProvider`), with optional callbacks into the app.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use mls_rs::group::proposal::BorrowedProposal;
@@ -20,9 +21,42 @@ use mls_rs_identity_x509::{SubjectIdentityExtractor, X509IdentityProvider};
 
 use crate::error::MlsError;
 use crate::types::{
-    credential_from, credential_identity, custom_from, proposal_from, sender_from, Credential,
-    Proposal, ProposalSender,
+    credential_from, credential_identity, custom_from, extensions_from, member_from, proposal_from,
+    sender_from, Credential, Extension, Member, Proposal, ProposalSender,
 };
+
+thread_local! {
+    /// True while an app callback runs on this thread.
+    static IN_CALLBACK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks this thread as running an app callback until dropped, also when
+/// the callback panics.
+struct CallbackScope(bool);
+
+impl CallbackScope {
+    fn enter() -> Self {
+        Self(IN_CALLBACK.with(|c| c.replace(true)))
+    }
+}
+
+impl Drop for CallbackScope {
+    fn drop(&mut self) {
+        IN_CALLBACK.with(|c| c.set(self.0));
+    }
+}
+
+/// Fails when called from an app callback. The operation that runs the
+/// callback holds its group's lock: calling back in would deadlock.
+pub(crate) fn ensure_not_in_callback() -> Result<(), MlsError> {
+    if IN_CALLBACK.with(Cell::get) {
+        return Err(MlsError::invalid_state(
+            "react-native-mls can't be called from inside an approveProposal or \
+             validateCredential callback; use the members and extensions passed to it",
+        ));
+    }
+    Ok(())
+}
 
 /// A proposal about to be committed, for the app to approve.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -34,6 +68,10 @@ pub struct ProposalApproval {
     pub outgoing: bool,
     /// Leaf index of the member committing; absent for an external join.
     pub committer_index: Option<u32>,
+    /// The group's members before the commit.
+    pub members: Vec<Member>,
+    /// The group context extensions before the commit.
+    pub group_context_extensions: Vec<Extension>,
     pub proposal: Proposal,
     pub sender: ProposalSender,
     /// True if the proposal was sent on its own before the commit; false if
@@ -51,7 +89,7 @@ pub struct CredentialCheck {
 }
 
 /// Callbacks into the app. They run synchronously while a group operation
-/// is in progress and must not call any method of this library.
+/// is in progress: calling this library from them fails with `InvalidState`.
 #[uniffi::export(with_foreign)]
 pub trait MlsCallbacks: Send + Sync {
     /// Return true to accept a proposal. When receiving a commit, rejecting
@@ -87,7 +125,10 @@ impl AppRules {
         approval.proposal = proposal;
         approval.sender = sender_from(info_sender);
         approval.by_reference = by_reference;
-        let approved = callbacks.approve_proposal(approval)?;
+        let approved = {
+            let _scope = CallbackScope::enter();
+            callbacks.approve_proposal(approval)?
+        };
         if approved {
             return Ok(true);
         }
@@ -110,7 +151,7 @@ impl MlsRules for AppRules {
         &self,
         direction: CommitDirection,
         source: CommitSource,
-        _current_roster: &Roster,
+        current_roster: &Roster,
         context: &GroupContext,
         mut proposals: ProposalBundle,
     ) -> Result<ProposalBundle, Self::Error> {
@@ -125,6 +166,12 @@ impl MlsRules for AppRules {
                 CommitSource::ExistingMember(member) => Some(member.index),
                 _ => None,
             },
+            members: current_roster
+                .members()
+                .into_iter()
+                .map(member_from)
+                .collect(),
+            group_context_extensions: extensions_from(&context.extensions),
             proposal: Proposal::ExternalInit,
             sender: ProposalSender::NewMember,
             by_reference: false,
@@ -251,7 +298,11 @@ impl AppIdentityProvider {
                 identity: credential_identity(&identity.credential)?,
                 signature_key: identity.signature_key.to_vec(),
             };
-            if !callbacks.validate_credential(check)? {
+            let valid = {
+                let _scope = CallbackScope::enter();
+                callbacks.validate_credential(check)?
+            };
+            if !valid {
                 return Err(MlsError::Rejected {
                     message: "credential rejected by validateCredential".into(),
                 });

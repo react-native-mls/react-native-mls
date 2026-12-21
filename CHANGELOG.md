@@ -9,19 +9,32 @@
   - `cryptoProvider()` and the `CryptoProvider` type are removed.
   - The Expo plugin's `cryptoProvider` option is removed. Delete it from your app config, and delete `react-native-mls.cryptoProvider` from `ios/Podfile.properties.json` (a bare app's `REACT_NATIVE_MLS_CRYPTO_PROVIDER` is no longer read either).
 - A received proposal's `senderIndex` is replaced by `sender` (`{ type: 'member', index }`, `{ type: 'external', index }` or `{ type: 'newMember' }`).
+- `removeMembersByIdentity()` throws `INVALID_INPUT` for an identity that isn't in the group, instead of skipping it.
+- Numbers passed to the library are checked against their native range (e.g. leaf indexes up to 2^32 - 1) and throw `RangeError` outside it; `exportSecret` needs a length of at least 1.
+
+### Fixes
+
+- Creating or joining a group with an id the client already has overwrote the stored group if it wasn't loaded (e.g. right after a restore). It now throws `INVALID_STATE`: delete the old group first.
+- After `client.deleteGroup(id)`, using an old handle to the group wrote it back into the client state. Such handles now throw `GROUP_NOT_FOUND`.
+- A failed `importGroup()` replaced the stored group state; it now keeps it.
+- The previous epoch's secrets are erased from memory when they are replaced.
+- The example's `storage.ts` could create two keys when two saves ran at once on first launch, making what was saved with the first key unreadable. It now creates one, and has `removeGroup()`.
+- The Expo plugin warns about `newArchEnabled: false` on the platform that sets it (it only warned for Android).
 
 ### New
 
-- **External joins.** `group.groupInfo()` and `client.joinGroupExternal(groupInfo, { removeIndex })`: join without being added, e.g. a new device, or rejoin after losing state.
+- **External joins.** `group.groupInfo()` and `client.joinGroupExternal(groupInfo, { removeIndex })`: join without being added, e.g. a new device, or rejoin after losing state. It uses no key package, so it returns no `clientState`.
 - **Extensions.** Group context extensions (`createGroup(id, { groupContextExtensions })`, `group.groupContextExtensions()`), leaf node extensions (`generateKeyPackage({ leafNodeExtensions })`, `member.extensions`) and key package extensions. Declare custom types with `extensionTypes`.
 - **Custom proposals.** `group.proposeCustom(type, data)` and `commit({ customProposals })`. Declare custom types with `proposalTypes`.
 - **Pre-shared keys.** External PSKs (`client.addExternalPsk(id, secret)`, saved with the client) and resumption PSKs, by commit (`externalPsks`, `resumptionPskEpochs`) or proposal (`proposeExternalPsk`, `proposeResumptionPsk`).
-- **Branching.** `group.branch(keyPackages)` and `group.joinBranch(welcome)`.
+- **Branching.** `group.branch(keyPackages)` and `group.joinBranch(welcome)`. Like `joinGroup()`, `joinBranch()` and `joinReinit()` return the `clientState` without the key package they used up.
 - **Reinit.** `commit({ reinit: { cipherSuite } })` or `proposeReinit()`, then `reinitKeyPackage()`, `reinitCommit()` and `joinReinit()`, also across app restarts. A reinitialized group can't be used for anything else.
-- **App callbacks.** `approveProposal` accepts or rejects each proposal in a commit; `validateCredential` accepts or rejects members' credentials. Pass them as `callbacks` to `create()` and `restore()`. Rejections throw the new error code `REJECTED`.
-- **X.509 credentials.** `x509TrustAnchors`, `client.createCertificateRequest()` (a CSR signed with the client's key), `client.setCredential({ type: 'x509', certificateChain })`. Chains are validated against the trust anchors and must certify the member's key. A member's `identity` is its certificate's common name.
+- **App callbacks.** `approveProposal` accepts or rejects each proposal in a commit; `validateCredential` accepts or rejects members' credentials. Pass them as `callbacks` to `create()` and `restore()`. Rejections throw the new error code `REJECTED`. Callbacks can't call the library (calls throw `INVALID_STATE`); `approveProposal` gets the group's `members` and `groupContextExtensions` instead.
+- **X.509 credentials.** `x509TrustAnchors`, `client.createCertificateRequest()` (a CSR signed with the client's key), `client.setCredential({ type: 'x509', certificateChain })`. Chains are validated against the trust anchors and must certify the member's key. A member's `identity` is its certificate's common name, and `client.identity` follows the current credential.
 - `group.commit(options)` puts several changes in one commit. `proposeAdd`, `proposeRemove`, `proposeUpdate` and `proposeGroupContextExtensions` propose them on their own.
 - `processMessage(message, { timeSent })` checks the certificates and key packages in a commit against that time.
+- `generateKeyPackages(count)` creates all the key packages in one native call and serializes the client state once.
+- Text is encoded and decoded with the runtime's `TextEncoder` / `TextDecoder` when it has them.
 - Members and received proposals now carry their credential and extensions; processed commits say whether they were external joins or reinits.
 
 ## 0.2.1

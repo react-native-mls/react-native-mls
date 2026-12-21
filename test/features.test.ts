@@ -452,3 +452,112 @@ describe('X.509 credentials', () => {
     ).toThrow(MlsError);
   });
 });
+
+describe('fixes', () => {
+  function expectCode(fn: () => unknown, code: string) {
+    try {
+      fn();
+    } catch (e) {
+      expect(MlsError.is(e)).toBe(true);
+      expect((e as MlsError).code).toBe(code);
+      return;
+    }
+    throw new Error(`expected ${code}`);
+  }
+
+  it('never overwrites a stored group with a new one of the same id', () => {
+    const { alice, group } = pair();
+    const epoch = group.epoch;
+    const restored = MlsClient.restore(alice.exportState());
+    expectCode(() => restored.createGroup(group.groupId), 'INVALID_STATE');
+    expect(restored.loadGroup(group.groupId).epoch).toBe(epoch);
+  });
+
+  it('fails calls on a deleted group instead of bringing it back', () => {
+    const { alice, group } = pair();
+    expect(alice.deleteGroup(group.groupId)).toBe(true);
+    expectCode(() => group.encrypt('x'), 'GROUP_NOT_FOUND');
+    expectCode(() => group.epoch, 'GROUP_NOT_FOUND');
+    expect(alice.groupIds()).toEqual([]);
+  });
+
+  it('returns the client state from joinBranch and joinReinit', () => {
+    const { bob, group, bobGroup } = pair();
+    const side = group.branch([bob.generateKeyPackage().keyPackage]);
+    const count = bob.keyPackageCount;
+    const joined = bobGroup.joinBranch(side.welcome!);
+    expect(bob.keyPackageCount).toBe(count - 1);
+    expect(MlsClient.restore(joined.clientState).keyPackageCount).toBe(
+      count - 1
+    );
+  });
+
+  it('rejects calls from inside callbacks and gives them the group', () => {
+    const errors: unknown[] = [];
+    let groupRef: MlsGroup | undefined;
+    const seen: ProposalApproval[] = [];
+    const callbacks: MlsCallbacks = {
+      approveProposal(approval) {
+        seen.push(approval);
+        try {
+          groupRef?.members();
+        } catch (e) {
+          errors.push(e);
+        }
+        return true;
+      },
+    };
+    const alice = MlsClient.create('alice', { ...custom, callbacks });
+    const bob = MlsClient.create('bob', custom);
+    const { group } = alice.createGroup(undefined, {
+      groupContextExtensions: [{ type: EXT, data: 'admins: alice' }],
+    });
+    groupRef = group;
+    group.addMembers([bob.generateKeyPackage().keyPackage]);
+    expect(errors).not.toHaveLength(0);
+    for (const e of errors) {
+      expect(MlsError.is(e, 'INVALID_STATE')).toBe(true);
+    }
+    expect(seen[0]!.members.map((m) => utf8Decode(m.identity))).toEqual([
+      'alice',
+    ]);
+    expect(utf8Decode(seen[0]!.groupContextExtensions[0]!.data)).toBe(
+      'admins: alice'
+    );
+    // Outside the callback the group works.
+    expect(group.members()).toHaveLength(1);
+  });
+
+  it('throws when removing an identity that is not in the group', () => {
+    const { group } = pair();
+    expectCode(
+      () => group.removeMembersByIdentity(['bob', 'nobody']),
+      'INVALID_INPUT'
+    );
+    expect(group.hasPendingCommit).toBe(false);
+  });
+
+  it('checks integer ranges before calling native code', () => {
+    const { group } = pair();
+    expect(() => group.removeMembers([2 ** 32])).toThrow(RangeError);
+    expect(() => group.removeMembers([-1])).toThrow(RangeError);
+    expect(() => group.exportSecret('label', '', 0)).toThrow(RangeError);
+    expect(() => group.proposeResumptionPsk(2 ** 53)).toThrow(RangeError);
+    expect(() => MlsClient.create('x', { maxEpochRetention: 1.5 })).toThrow(
+      RangeError
+    );
+  });
+
+  it('generates many key packages in one call', () => {
+    const client = MlsClient.create('alice');
+    const { keyPackages, clientState } = client.generateKeyPackages(5);
+    expect(keyPackages).toHaveLength(5);
+    expect(MlsClient.restore(clientState).keyPackageCount).toBe(5);
+  });
+
+  it('reports the identity of the current credential', () => {
+    const client = MlsClient.create('alice');
+    client.setCredential({ type: 'basic', identity: 'alice-2' });
+    expect(utf8Decode(client.identity)).toBe('alice-2');
+  });
+});

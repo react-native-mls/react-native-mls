@@ -1404,6 +1404,58 @@ const FfiConverterTypeNewGroupOutput = (() => {
 })();
 
 /**
+ * A group joined from a Welcome, and the client's new state: joining used
+ * up a key package.
+ */
+export type JoinOutput = {
+  group: MlsGroupLike;
+  /**
+   * The client's state without groups (see `export_client_state`).
+   */
+  clientState: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link JoinOutput} record objects.
+ */
+export const JoinOutput = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<JoinOutput, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<JoinOutput>,
+  });
+})();
+
+const FfiConverterTypeJoinOutput = (() => {
+  type TypeName = JoinOutput;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        group: FfiConverterTypeMlsGroup.readFromCursor(c),
+        clientState: FfiConverterArrayBuffer.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterTypeMlsGroup.writeIntoCursor(value.group, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.clientState, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeMlsGroup.allocationSize(value.group) +
+        FfiConverterArrayBuffer.allocationSize(value.clientState)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
  * A member of a group.
  */
 export type Member = {
@@ -2763,7 +2815,7 @@ export interface MlsGroupLike {
   /**
    * The group's cipher suite.
    */
-  cipherSuite(): number;
+  cipherSuite() /*throws*/ : number;
   /**
    * Discard this client's pending commit, e.g. after the delivery service
    * rejected it because another commit won the race.
@@ -2793,7 +2845,7 @@ export interface MlsGroupLike {
   /**
    * The current epoch. It increases by one with every applied commit.
    */
-  epoch(): bigint;
+  epoch() /*throws*/ : bigint;
   /**
    * A value that all members share in the current epoch. Compare it out
    * of band (e.g. as a safety number) to detect a split group.
@@ -2823,11 +2875,11 @@ export interface MlsGroupLike {
   /**
    * The group context extensions every member agreed on.
    */
-  groupContextExtensions(): Array<Extension>;
+  groupContextExtensions() /*throws*/ : Array<Extension>;
   /**
    * The group id.
    */
-  groupId(): ArrayBuffer;
+  groupId() /*throws*/ : ArrayBuffer;
   /**
    * A GroupInfo message for this epoch. With `allow_external_commit`, a
    * client that receives it can join with `join_group_external`; keep it
@@ -2837,25 +2889,25 @@ export interface MlsGroupLike {
   /**
    * True if a commit created by this client is waiting to be merged.
    */
-  hasPendingCommit(): boolean;
+  hasPendingCommit() /*throws*/ : boolean;
   /**
    * Join a group branched from this one, from its Welcome.
    */
   joinBranch(
     welcome: ArrayBuffer,
     ratchetTree: ArrayBuffer | undefined
-  ) /*throws*/ : MlsGroupLike;
+  ) /*throws*/ : JoinOutput;
   /**
    * After a reinit: join the new group from its Welcome.
    */
   joinReinit(
     welcome: ArrayBuffer,
     ratchetTree: ArrayBuffer | undefined
-  ) /*throws*/ : MlsGroupLike;
+  ) /*throws*/ : JoinOutput;
   /**
    * All current members.
    */
-  members(): Array<Member>;
+  members() /*throws*/ : Array<Member>;
   /**
    * Apply this client's pending commit, moving the group to the next
    * epoch.
@@ -2864,11 +2916,11 @@ export interface MlsGroupLike {
   /**
    * The local member's leaf index.
    */
-  ownIndex(): number;
+  ownIndex() /*throws*/ : number;
   /**
    * The group replacing this one, once a reinit was committed.
    */
-  pendingReinit(): ReinitInfo | undefined;
+  pendingReinit() /*throws*/ : ReinitInfo | undefined;
   /**
    * Process an incoming message: decrypt an application message, apply a
    * commit from another member, or cache a proposal.
@@ -3030,9 +3082,12 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   /**
    * The group's cipher suite.
    */
-  cipherSuite(): number {
+  cipherSuite(): number /*throws*/ {
     return FfiConverterUInt16.lift(
-      uniffiCaller.rustCall(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
         /*caller:*/ (callStatus) => {
           return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_cipher_suite(
             uniffiTypeMlsGroupObjectFactory.clonePointer(this),
@@ -3161,9 +3216,12 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   /**
    * The current epoch. It increases by one with every applied commit.
    */
-  epoch(): bigint {
+  epoch(): bigint /*throws*/ {
     return FfiConverterUInt64.lift(
-      uniffiCaller.rustCall(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
         /*caller:*/ (callStatus) => {
           return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_epoch(
             uniffiTypeMlsGroupObjectFactory.clonePointer(this),
@@ -3286,8 +3344,11 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   /**
    * The group context extensions every member agreed on.
    */
-  groupContextExtensions(): Array<Extension> {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
+  groupContextExtensions(): Array<Extension> /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_group_context_extensions(
           uniffiTypeMlsGroupObjectFactory.clonePointer(this),
@@ -3306,8 +3367,11 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   /**
    * The group id.
    */
-  groupId(): ArrayBuffer {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
+  groupId(): ArrayBuffer /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_group_id(
           uniffiTypeMlsGroupObjectFactory.clonePointer(this),
@@ -3355,9 +3419,12 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   /**
    * True if a commit created by this client is waiting to be merged.
    */
-  hasPendingCommit(): boolean {
+  hasPendingCommit(): boolean /*throws*/ {
     return FfiConverterBool.lift(
-      uniffiCaller.rustCall(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
         /*caller:*/ (callStatus) => {
           return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_has_pending_commit(
             uniffiTypeMlsGroupObjectFactory.clonePointer(this),
@@ -3375,29 +3442,32 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   joinBranch(
     welcome: ArrayBuffer,
     ratchetTree: ArrayBuffer | undefined = undefined
-  ): MlsGroupLike /*throws*/ {
-    return FfiConverterTypeMlsGroup.lift(
-      uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
-          FfiConverterTypeMlsError
-        ),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_join_branch(
-            uniffiTypeMlsGroupObjectFactory.clonePointer(this),
-            FfiConverterArrayBuffer.lower(
-              welcome,
-              nativeModule().rustbuffer_alloc
-            ),
-            FfiConverterOptionalBytes.lower(
-              ratchetTree,
-              nativeModule().rustbuffer_alloc
-            ),
-            callStatus
-          );
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
-      )
+  ): JoinOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_join_branch(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterArrayBuffer.lower(
+            welcome,
+            nativeModule().rustbuffer_alloc
+          ),
+          FfiConverterOptionalBytes.lower(
+            ratchetTree,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
     );
+    try {
+      return FfiConverterTypeJoinOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
   }
 
   /**
@@ -3406,36 +3476,42 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   joinReinit(
     welcome: ArrayBuffer,
     ratchetTree: ArrayBuffer | undefined = undefined
-  ): MlsGroupLike /*throws*/ {
-    return FfiConverterTypeMlsGroup.lift(
-      uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
-          FfiConverterTypeMlsError
-        ),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_join_reinit(
-            uniffiTypeMlsGroupObjectFactory.clonePointer(this),
-            FfiConverterArrayBuffer.lower(
-              welcome,
-              nativeModule().rustbuffer_alloc
-            ),
-            FfiConverterOptionalBytes.lower(
-              ratchetTree,
-              nativeModule().rustbuffer_alloc
-            ),
-            callStatus
-          );
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
-      )
+  ): JoinOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_join_reinit(
+          uniffiTypeMlsGroupObjectFactory.clonePointer(this),
+          FfiConverterArrayBuffer.lower(
+            welcome,
+            nativeModule().rustbuffer_alloc
+          ),
+          FfiConverterOptionalBytes.lower(
+            ratchetTree,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
     );
+    try {
+      return FfiConverterTypeJoinOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
   }
 
   /**
    * All current members.
    */
-  members(): Array<Member> {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
+  members(): Array<Member> /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_members(
           uniffiTypeMlsGroupObjectFactory.clonePointer(this),
@@ -3478,9 +3554,12 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   /**
    * The local member's leaf index.
    */
-  ownIndex(): number {
+  ownIndex(): number /*throws*/ {
     return FfiConverterUInt32.lift(
-      uniffiCaller.rustCall(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
         /*caller:*/ (callStatus) => {
           return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_own_index(
             uniffiTypeMlsGroupObjectFactory.clonePointer(this),
@@ -3495,8 +3574,11 @@ export class MlsGroup extends UniffiAbstractObject implements MlsGroupLike {
   /**
    * The group replacing this one, once a reinit was committed.
    */
-  pendingReinit(): ReinitInfo | undefined {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
+  pendingReinit(): ReinitInfo | undefined /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsgroup_pending_reinit(
           uniffiTypeMlsGroupObjectFactory.clonePointer(this),
@@ -4122,6 +4204,57 @@ const FfiConverterTypeKeyPackageOptions = (() => {
 })();
 
 /**
+ * New key packages and the client's new state.
+ */
+export type KeyPackagesOutput = {
+  keyPackages: Array<ArrayBuffer>;
+  /**
+   * The client's state without groups (see `export_client_state`).
+   */
+  clientState: ArrayBuffer;
+};
+
+/**
+ * Generated factory for {@link KeyPackagesOutput} record objects.
+ */
+export const KeyPackagesOutput = (() => {
+  const defaults = () => ({});
+  const create = (() => {
+    return uniffiCreateRecord<KeyPackagesOutput, ReturnType<typeof defaults>>(
+      defaults
+    );
+  })();
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<KeyPackagesOutput>,
+  });
+})();
+
+const FfiConverterTypeKeyPackagesOutput = (() => {
+  type TypeName = KeyPackagesOutput;
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        keyPackages: FfiConverterSequenceBytes.readFromCursor(c),
+        clientState: FfiConverterArrayBuffer.readFromCursor(c),
+      };
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterSequenceBytes.writeIntoCursor(value.keyPackages, c);
+      FfiConverterArrayBuffer.writeIntoCursor(value.clientState, c);
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterSequenceBytes.allocationSize(value.keyPackages) +
+        FfiConverterArrayBuffer.allocationSize(value.clientState)
+      );
+    }
+  }
+  return new FFIConverter();
+})();
+
+/**
  * A proposal about to be committed, for the app to approve.
  */
 export type ProposalApproval = {
@@ -4138,6 +4271,14 @@ export type ProposalApproval = {
    * Leaf index of the member committing; absent for an external join.
    */
   committerIndex?: number;
+  /**
+   * The group's members before the commit.
+   */
+  members: Array<Member>;
+  /**
+   * The group context extensions before the commit.
+   */
+  groupContextExtensions: Array<Extension>;
   proposal: Proposal;
   sender: ProposalSender;
   /**
@@ -4173,6 +4314,9 @@ const FfiConverterTypeProposalApproval = (() => {
         epoch: FfiConverterUInt64.readFromCursor(c),
         outgoing: FfiConverterBool.readFromCursor(c),
         committerIndex: FfiConverterOptionalUInt32.readFromCursor(c),
+        members: FfiConverterSequenceTypeMember.readFromCursor(c),
+        groupContextExtensions:
+          FfiConverterSequenceTypeExtension.readFromCursor(c),
         proposal: FfiConverterTypeProposal.readFromCursor(c),
         sender: FfiConverterTypeProposalSender.readFromCursor(c),
         byReference: FfiConverterBool.readFromCursor(c),
@@ -4183,6 +4327,11 @@ const FfiConverterTypeProposalApproval = (() => {
       FfiConverterUInt64.writeIntoCursor(value.epoch, c);
       FfiConverterBool.writeIntoCursor(value.outgoing, c);
       FfiConverterOptionalUInt32.writeIntoCursor(value.committerIndex, c);
+      FfiConverterSequenceTypeMember.writeIntoCursor(value.members, c);
+      FfiConverterSequenceTypeExtension.writeIntoCursor(
+        value.groupContextExtensions,
+        c
+      );
       FfiConverterTypeProposal.writeIntoCursor(value.proposal, c);
       FfiConverterTypeProposalSender.writeIntoCursor(value.sender, c);
       FfiConverterBool.writeIntoCursor(value.byReference, c);
@@ -4193,6 +4342,10 @@ const FfiConverterTypeProposalApproval = (() => {
         FfiConverterUInt64.allocationSize(value.epoch) +
         FfiConverterBool.allocationSize(value.outgoing) +
         FfiConverterOptionalUInt32.allocationSize(value.committerIndex) +
+        FfiConverterSequenceTypeMember.allocationSize(value.members) +
+        FfiConverterSequenceTypeExtension.allocationSize(
+          value.groupContextExtensions
+        ) +
         FfiConverterTypeProposal.allocationSize(value.proposal) +
         FfiConverterTypeProposalSender.allocationSize(value.sender) +
         FfiConverterBool.allocationSize(value.byReference)
@@ -5210,7 +5363,7 @@ const FfiConverterTypeSubjectComponent = (() => {
 
 /**
  * Callbacks into the app. They run synchronously while a group operation
- * is in progress and must not call any method of this library.
+ * is in progress: calling this library from them fails with `InvalidState`.
  */
 export interface MlsCallbacks {
   /**
@@ -5230,7 +5383,7 @@ export interface MlsCallbacks {
 
 /**
  * Callbacks into the app. They run synchronously while a group operation
- * is in progress and must not call any method of this library.
+ * is in progress: calling this library from them fails with `InvalidState`.
  */
 export class MlsCallbacksImpl
   extends UniffiAbstractObject
@@ -5481,7 +5634,7 @@ export interface MlsClientLike {
   /**
    * The cipher suite this client uses.
    */
-  cipherSuite(): number;
+  cipherSuite() /*throws*/ : number;
   /**
    * A PKCS #10 certificate signing request (DER) for this client's
    * signature key, signed with it. Have your CA issue a certificate from
@@ -5502,12 +5655,13 @@ export interface MlsClientLike {
   /**
    * The credential used for new key packages and groups.
    */
-  credential(): Credential;
+  credential() /*throws*/ : Credential;
   /**
    * Delete a group's state, for example after leaving or being removed.
    * Returns false if the group was not found.
+   * Handles to it fail with `GroupNotFound` afterwards.
    */
-  deleteGroup(groupId: ArrayBuffer): boolean;
+  deleteGroup(groupId: ArrayBuffer) /*throws*/ : boolean;
   /**
    * Serialize the client without its groups. For storing each group
    * separately: save this, and each group's [`MlsGroup::export_state`];
@@ -5529,7 +5683,7 @@ export interface MlsClientLike {
   /**
    * Ids of the stored external pre-shared keys.
    */
-  externalPskIds(): Array<ArrayBuffer>;
+  externalPskIds() /*throws*/ : Array<ArrayBuffer>;
   /**
    * Generate a new key package, serialized as an MLS message. Publish it
    * (e.g. to your server) so others can add this client to groups. Each
@@ -5540,13 +5694,22 @@ export interface MlsClientLike {
     options: KeyPackageOptions | undefined
   ) /*throws*/ : KeyPackageOutput;
   /**
+   * Generate `count` key packages, as `generate_key_package` does, and
+   * return the client's state once.
+   */
+  generateKeyPackages(
+    count: number,
+    options: KeyPackageOptions | undefined
+  ) /*throws*/ : KeyPackagesOutput;
+  /**
    * Ids of all groups held by this client.
    */
-  groupIds(): Array<ArrayBuffer>;
+  groupIds() /*throws*/ : Array<ArrayBuffer>;
   /**
-   * The identity this client was created with.
+   * The identity other members see for this client's current credential
+   * (see `Member::identity`).
    */
-  identity(): ArrayBuffer;
+  identity() /*throws*/ : ArrayBuffer;
   /**
    * Add a group saved with [`MlsGroup::export_state`] to this client and
    * return it. The group must belong to this client and must not be
@@ -5573,7 +5736,7 @@ export interface MlsClientLike {
   /**
    * Number of generated key packages that have not been used yet.
    */
-  keyPackageCount(): number;
+  keyPackageCount() /*throws*/ : number;
   /**
    * Load a group this client is a member of. Returns the same object as
    * long as one is alive, so every handle shares one state.
@@ -5582,7 +5745,7 @@ export interface MlsClientLike {
   /**
    * Forget an external pre-shared key. Returns false if unknown.
    */
-  removeExternalPsk(id: ArrayBuffer): boolean;
+  removeExternalPsk(id: ArrayBuffer) /*throws*/ : boolean;
   /**
    * Use another credential for new key packages and groups. An X.509
    * chain must certify this client's signature key, and chain to a trust
@@ -5598,7 +5761,7 @@ export interface MlsClientLike {
   /**
    * This client's signature public key.
    */
-  signaturePublicKey(): ArrayBuffer;
+  signaturePublicKey() /*throws*/ : ArrayBuffer;
 }
 /**
  * @deprecated Use `MlsClientLike` instead.
@@ -5786,9 +5949,12 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   /**
    * The cipher suite this client uses.
    */
-  cipherSuite(): number {
+  cipherSuite(): number /*throws*/ {
     return FfiConverterUInt16.lift(
-      uniffiCaller.rustCall(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
         /*caller:*/ (callStatus) => {
           return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_cipher_suite(
             uniffiTypeMlsClientObjectFactory.clonePointer(this),
@@ -5871,8 +6037,11 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   /**
    * The credential used for new key packages and groups.
    */
-  credential(): Credential {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
+  credential(): Credential /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_credential(
           uniffiTypeMlsClientObjectFactory.clonePointer(this),
@@ -5891,10 +6060,14 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   /**
    * Delete a group's state, for example after leaving or being removed.
    * Returns false if the group was not found.
+   * Handles to it fail with `GroupNotFound` afterwards.
    */
-  deleteGroup(groupId: ArrayBuffer): boolean {
+  deleteGroup(groupId: ArrayBuffer): boolean /*throws*/ {
     return FfiConverterBool.lift(
-      uniffiCaller.rustCall(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
         /*caller:*/ (callStatus) => {
           return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_delete_group(
             uniffiTypeMlsClientObjectFactory.clonePointer(this),
@@ -5969,8 +6142,11 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   /**
    * Ids of the stored external pre-shared keys.
    */
-  externalPskIds(): Array<ArrayBuffer> {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
+  externalPskIds(): Array<ArrayBuffer> /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_external_psk_ids(
           uniffiTypeMlsClientObjectFactory.clonePointer(this),
@@ -6019,10 +6195,45 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
+   * Generate `count` key packages, as `generate_key_package` does, and
+   * return the client's state once.
+   */
+  generateKeyPackages(
+    count: number,
+    options: KeyPackageOptions | undefined = undefined
+  ): KeyPackagesOutput /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_generate_key_packages(
+          uniffiTypeMlsClientObjectFactory.clonePointer(this),
+          FfiConverterUInt32.lower(count, nativeModule().rustbuffer_alloc),
+          FfiConverterOptionalTypeKeyPackageOptions.lower(
+            options,
+            nativeModule().rustbuffer_alloc
+          ),
+          callStatus
+        );
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString)
+    );
+    try {
+      return FfiConverterTypeKeyPackagesOutput.lift(__rb);
+    } finally {
+      nativeModule().rustbuffer_free(__rb);
+    }
+  }
+
+  /**
    * Ids of all groups held by this client.
    */
-  groupIds(): Array<ArrayBuffer> {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
+  groupIds(): Array<ArrayBuffer> /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_group_ids(
           uniffiTypeMlsClientObjectFactory.clonePointer(this),
@@ -6039,10 +6250,14 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
-   * The identity this client was created with.
+   * The identity other members see for this client's current credential
+   * (see `Member::identity`).
    */
-  identity(): ArrayBuffer {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
+  identity(): ArrayBuffer /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_identity(
           uniffiTypeMlsClientObjectFactory.clonePointer(this),
@@ -6155,9 +6370,12 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   /**
    * Number of generated key packages that have not been used yet.
    */
-  keyPackageCount(): number {
+  keyPackageCount(): number /*throws*/ {
     return FfiConverterUInt32.lift(
-      uniffiCaller.rustCall(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
         /*caller:*/ (callStatus) => {
           return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_key_package_count(
             uniffiTypeMlsClientObjectFactory.clonePointer(this),
@@ -6197,9 +6415,12 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   /**
    * Forget an external pre-shared key. Returns false if unknown.
    */
-  removeExternalPsk(id: ArrayBuffer): boolean {
+  removeExternalPsk(id: ArrayBuffer): boolean /*throws*/ {
     return FfiConverterBool.lift(
-      uniffiCaller.rustCall(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+          FfiConverterTypeMlsError
+        ),
         /*caller:*/ (callStatus) => {
           return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_remove_external_psk(
             uniffiTypeMlsClientObjectFactory.clonePointer(this),
@@ -6263,8 +6484,11 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   /**
    * This client's signature public key.
    */
-  signaturePublicKey(): ArrayBuffer {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
+  signaturePublicKey(): ArrayBuffer /*throws*/ {
+    const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+      /*liftError:*/ FfiConverterTypeMlsError.lift.bind(
+        FfiConverterTypeMlsError
+      ),
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_react_native_mls_fn_method_mlsclient_signature_public_key(
           uniffiTypeMlsClientObjectFactory.clonePointer(this),
@@ -6544,7 +6768,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_cipher_suite() !==
-    51747
+    30072
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_cipher_suite'
@@ -6568,7 +6792,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_credential() !==
-    27231
+    7711
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_credential'
@@ -6576,7 +6800,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_delete_group() !==
-    60748
+    37995
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_delete_group'
@@ -6600,7 +6824,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_external_psk_ids() !==
-    15469
+    11229
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_external_psk_ids'
@@ -6615,8 +6839,16 @@ function uniffiEnsureInitialized() {
     );
   }
   if (
+    nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_generate_key_packages() !==
+    7893
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_react_native_mls_checksum_method_mlsclient_generate_key_packages'
+    );
+  }
+  if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_group_ids() !==
-    56141
+    59109
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_group_ids'
@@ -6624,7 +6856,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_identity() !==
-    47701
+    55978
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_identity'
@@ -6656,7 +6888,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_key_package_count() !==
-    42713
+    44281
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_key_package_count'
@@ -6672,7 +6904,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_remove_external_psk() !==
-    37486
+    4371
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_remove_external_psk'
@@ -6696,7 +6928,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_signature_public_key() !==
-    4579
+    10847
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_signature_public_key'
@@ -6720,7 +6952,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_cipher_suite() !==
-    44283
+    28185
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_cipher_suite'
@@ -6760,7 +6992,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_epoch() !==
-    59870
+    58248
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_epoch'
@@ -6800,7 +7032,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_group_context_extensions() !==
-    50174
+    33974
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_group_context_extensions'
@@ -6808,7 +7040,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_group_id() !==
-    35483
+    8091
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_group_id'
@@ -6824,7 +7056,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_has_pending_commit() !==
-    21285
+    64896
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_has_pending_commit'
@@ -6832,7 +7064,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_join_branch() !==
-    25243
+    16243
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_join_branch'
@@ -6840,7 +7072,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_join_reinit() !==
-    55270
+    59727
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_join_reinit'
@@ -6848,7 +7080,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_members() !==
-    4950
+    38874
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_members'
@@ -6864,7 +7096,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_own_index() !==
-    35419
+    28786
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_own_index'
@@ -6872,7 +7104,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsgroup_pending_reinit() !==
-    27804
+    59166
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsgroup_pending_reinit'
@@ -7000,8 +7232,10 @@ export default Object.freeze({
     FfiConverterTypeExternalJoinOptions,
     FfiConverterTypeExternalJoinOutput,
     FfiConverterTypeGroupOptions,
+    FfiConverterTypeJoinOutput,
     FfiConverterTypeKeyPackageOptions,
     FfiConverterTypeKeyPackageOutput,
+    FfiConverterTypeKeyPackagesOutput,
     FfiConverterTypeMember,
     FfiConverterTypeMemberInfo,
     FfiConverterTypeMergeOutput,

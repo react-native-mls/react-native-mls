@@ -142,6 +142,8 @@ impl GroupStateStorage for SharedStore {
                 .iter_mut()
                 .find(|e| e.id == update.id)
                 .ok_or_else(|| StorageError(format!("epoch {} not found", update.id)))?;
+            // The old secrets are being replaced (keys used since): erase them.
+            zeroize::Zeroize::zeroize(&mut existing.data);
             existing.data = update.data.to_vec();
         }
 

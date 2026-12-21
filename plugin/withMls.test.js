@@ -37,6 +37,10 @@ async function run(config, props, { gradle = '', podfile = {} } = {}) {
   return out;
 }
 
+// Removes terminal colors (ESC [ ... m).
+const stripAnsi = (text) =>
+  text.replace(new RegExp(String.fromCharCode(27) + '\\[[0-9;]*m', 'g'), '');
+
 const prop = (gradle) => /^android\.minSdkVersion=(.*)$/m.exec(gradle)?.[1];
 
 describe('react-native-mls config plugin', () => {
@@ -83,5 +87,43 @@ describe('react-native-mls config plugin', () => {
     expect(podspec).toContain(
       's.vendored_frameworks = "build/ReactNativeMlsFramework.xcframework"'
     );
+  });
+
+  describe('New Architecture warning', () => {
+    // WarningAggregator prints "» <platform>: <property>: <text>".
+    let warn;
+    beforeEach(() => {
+      warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => warn.mockRestore());
+
+    const platforms = () =>
+      warn.mock.calls
+        .map(([text]) => stripAnsi(String(text)))
+        .filter((text) => text.includes('New Architecture'))
+        .map((text) => /» (\w+):/.exec(text)?.[1]);
+
+    it('warns on both platforms when the app turns it off', async () => {
+      await run({ newArchEnabled: false });
+      expect(platforms().sort()).toEqual(['android', 'ios']);
+    });
+
+    it('warns only on the platform that turns it off', async () => {
+      await run({ ios: { newArchEnabled: false } });
+      expect(platforms()).toEqual(['ios']);
+      warn.mockClear();
+      await run({ android: { newArchEnabled: false } });
+      expect(platforms()).toEqual(['android']);
+    });
+
+    it('lets a platform turn it back on', async () => {
+      await run({ newArchEnabled: false, ios: { newArchEnabled: true } });
+      expect(platforms()).toEqual(['android']);
+    });
+
+    it('does not warn by default', async () => {
+      await run({});
+      expect(platforms()).toEqual([]);
+    });
   });
 });

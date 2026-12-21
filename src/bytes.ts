@@ -4,10 +4,10 @@ export type BytesLike = Uint8Array | ArrayBuffer | string;
 
 export function toArrayBuffer(input: BytesLike): ArrayBuffer {
   if (typeof input === 'string') {
-    return copy(utf8Encode(input));
+    return bufferOf(utf8Encode(input));
   }
   if (input instanceof Uint8Array) {
-    return copy(input);
+    return bufferOf(input);
   }
   if (input instanceof ArrayBuffer) {
     return input;
@@ -19,15 +19,62 @@ export function toBytes(buffer: ArrayBuffer): Uint8Array {
   return new Uint8Array(buffer);
 }
 
-function copy(view: Uint8Array): ArrayBuffer {
+/** The view's bytes as an ArrayBuffer: its own buffer when it spans all of it. */
+function bufferOf(view: Uint8Array): ArrayBuffer {
+  const { buffer } = view;
+  if (
+    buffer instanceof ArrayBuffer &&
+    view.byteOffset === 0 &&
+    view.byteLength === buffer.byteLength
+  ) {
+    return buffer;
+  }
   const out = new ArrayBuffer(view.byteLength);
   new Uint8Array(out).set(view);
   return out;
 }
 
-/** UTF-8 encode a string. Works on Hermes without TextEncoder polyfills. */
+/** The runtime's encoder and decoder, when it has them (recent Hermes, Node). */
+const runtime = globalThis as {
+  TextEncoder?: new () => { encode(text: string): Uint8Array };
+  TextDecoder?: new (
+    label: string,
+    options: { ignoreBOM: boolean }
+  ) => { decode(bytes: Uint8Array): string };
+};
+const nativeEncoder = runtime.TextEncoder
+  ? new runtime.TextEncoder()
+  : undefined;
+const nativeDecoder = (() => {
+  if (!runtime.TextDecoder) return undefined;
+  try {
+    // ignoreBOM keeps a leading U+FEFF, as utf8DecodeFallback does.
+    return new runtime.TextDecoder('utf-8', { ignoreBOM: true });
+  } catch {
+    return undefined;
+  }
+})();
+
+/** UTF-8 encode a string, replacing lone surrogates with U+FFFD. */
 export function utf8Encode(text: string): Uint8Array {
-  const out: number[] = [];
+  return nativeEncoder ? nativeEncoder.encode(text) : utf8EncodeFallback(text);
+}
+
+/**
+ * UTF-8 decode bytes, replacing invalid sequences with U+FFFD exactly like
+ * `TextDecoder`, and keeping a leading byte order mark.
+ */
+export function utf8Decode(bytes: Uint8Array): string {
+  return nativeDecoder
+    ? nativeDecoder.decode(bytes)
+    : utf8DecodeFallback(bytes);
+}
+
+/** @internal `utf8Encode` for runtimes without TextEncoder. */
+export function utf8EncodeFallback(text: string): Uint8Array {
+  // At most 3 bytes per UTF-16 code unit (4 per surrogate pair).
+  const out = new Uint8Array(text.length * 3);
+  let n = 0;
   for (let i = 0; i < text.length; i++) {
     let code = text.charCodeAt(i);
     if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
@@ -41,32 +88,29 @@ export function utf8Encode(text: string): Uint8Array {
       code = 0xfffd; // lone surrogate
     }
     if (code < 0x80) {
-      out.push(code);
+      out[n++] = code;
     } else if (code < 0x800) {
-      out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+      out[n++] = 0xc0 | (code >> 6);
+      out[n++] = 0x80 | (code & 0x3f);
     } else if (code < 0x10000) {
-      out.push(
-        0xe0 | (code >> 12),
-        0x80 | ((code >> 6) & 0x3f),
-        0x80 | (code & 0x3f)
-      );
+      out[n++] = 0xe0 | (code >> 12);
+      out[n++] = 0x80 | ((code >> 6) & 0x3f);
+      out[n++] = 0x80 | (code & 0x3f);
     } else {
-      out.push(
-        0xf0 | (code >> 18),
-        0x80 | ((code >> 12) & 0x3f),
-        0x80 | ((code >> 6) & 0x3f),
-        0x80 | (code & 0x3f)
-      );
+      out[n++] = 0xf0 | (code >> 18);
+      out[n++] = 0x80 | ((code >> 12) & 0x3f);
+      out[n++] = 0x80 | ((code >> 6) & 0x3f);
+      out[n++] = 0x80 | (code & 0x3f);
     }
   }
-  return Uint8Array.from(out);
+  return out.slice(0, n);
 }
 
 /**
- * UTF-8 decode bytes, replacing invalid sequences with U+FFFD exactly like
- * `TextDecoder` (the WHATWG decoder algorithm).
+ * @internal `utf8Decode` for runtimes without TextDecoder: the WHATWG
+ * decoder algorithm, replacing invalid sequences with U+FFFD.
  */
-export function utf8Decode(bytes: Uint8Array): string {
+export function utf8DecodeFallback(bytes: Uint8Array): string {
   let out = '';
   let codePoint = 0;
   let needed = 0;
