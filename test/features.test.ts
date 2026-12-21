@@ -561,3 +561,16 @@ describe('fixes', () => {
     expect(utf8Decode(client.identity)).toBe('alice-2');
   });
 });
+
+describe('reinit group ids', () => {
+  it('refuses a reinit to an empty or the current group id', () => {
+    const { group } = pair();
+    for (const groupId of ['', group.groupId]) {
+      expect(() => group.commit({ reinit: { groupId } })).toThrow(MlsError);
+      expect(() => group.proposeReinit({ groupId })).toThrow(MlsError);
+    }
+    expect(group.hasPendingCommit).toBe(false);
+    expect(group.pendingReinit()).toBeUndefined();
+    group.encrypt('still works');
+  });
+});
