@@ -5754,8 +5754,11 @@ export interface MlsClientLike {
    */
   setCredential(credential: Credential) /*throws*/ : void;
   /**
-   * Replace the root certificates X.509 credentials must chain to. Groups
-   * loaded afterwards use them.
+   * Replace the root certificates X.509 credentials must chain to. Only
+   * groups loaded afterwards use them: a group that is already loaded
+   * keeps the old ones, and `load_group` returns that same object while
+   * any handle to it is alive. Free every handle to the group, then load
+   * it again.
    */
   setX509TrustAnchors(trustAnchors: Array<ArrayBuffer>) /*throws*/ : void;
   /**
@@ -6459,8 +6462,11 @@ export class MlsClient extends UniffiAbstractObject implements MlsClientLike {
   }
 
   /**
-   * Replace the root certificates X.509 credentials must chain to. Groups
-   * loaded afterwards use them.
+   * Replace the root certificates X.509 credentials must chain to. Only
+   * groups loaded afterwards use them: a group that is already loaded
+   * keeps the old ones, and `load_group` returns that same object while
+   * any handle to it is alive. Free every handle to the group, then load
+   * it again.
    */
   setX509TrustAnchors(trustAnchors: Array<ArrayBuffer>): void /*throws*/ {
     uniffiCaller.rustCallWithError(
@@ -6920,7 +6926,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_react_native_mls_checksum_method_mlsclient_set_x509_trust_anchors() !==
-    1458
+    14766
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_react_native_mls_checksum_method_mlsclient_set_x509_trust_anchors'

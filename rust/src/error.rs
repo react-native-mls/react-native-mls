@@ -3,7 +3,7 @@
 /// Every variant carries a human readable `message`; JavaScript code can
 /// branch on the variant (`MlsError.InvalidInput`, `MlsError.Protocol`, ...)
 /// instead of parsing strings.
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
 pub enum MlsError {
     /// Bytes passed in could not be decoded, or an argument is out of range.
     #[error("invalid input: {message}")]
@@ -70,16 +70,13 @@ impl mls_rs_core::error::IntoAnyError for MlsError {
 
 impl From<mls_rs::error::MlsError> for MlsError {
     fn from(err: mls_rs::error::MlsError) -> Self {
-        // Our own errors (from app callbacks) come back wrapped by mls-rs.
+        // Our own errors (from proposal rules, credential checks and app
+        // callbacks) come back wrapped by mls-rs: pass them on unchanged.
         if let mls_rs::error::MlsError::MlsRulesError(inner)
         | mls_rs::error::MlsError::IdentityProviderError(inner) = &err
         {
-            if let Some(MlsError::Rejected { message }) =
-                inner.inner_dyn_error().downcast_ref::<MlsError>()
-            {
-                return Self::Rejected {
-                    message: message.clone(),
-                };
+            if let Some(own) = inner.inner_dyn_error().downcast_ref::<MlsError>() {
+                return own.clone();
             }
         }
         Self::Protocol {

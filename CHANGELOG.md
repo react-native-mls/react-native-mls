@@ -18,6 +18,8 @@ Fixes for 0.3.0, found in a review. Update from 0.3.0 if you use any of the feat
 - **Calling the library from inside an `approveProposal` or `validateCredential` callback froze the app** (it deadlocked on the group). It now throws `INVALID_STATE`. `approveProposal` gets the group's `members` and `groupContextExtensions` (as before the commit), so rules like "only admins can remove members" need no calls.
 - **After `client.deleteGroup(id)`, using an old handle wrote the group back** into the client state. Such handles now throw `GROUP_NOT_FOUND`.
 - **The example's `storage.ts` could lose data:** when two saves ran at once on first launch, it created two keys, and what was saved with the first could never be read. It now creates one. If you copied it, update your copy. It also gains `removeGroup()`.
+- **A reinit to an empty group id, or to the current one, locked the group for good:** the old group stopped working, and the new one couldn't be created because the old one still held its id. Such reinits are now refused: `commit({ reinit })` and `proposeReinit()` throw `INVALID_INPUT`, a received commit with one throws `INVALID_INPUT` and leaves the group unchanged, and a received proposal with one is left out of the next commit.
+- Every group method checks first that the group exists and isn't called from a callback, so a deleted group reports `GROUP_NOT_FOUND` even for invalid input.
 - A failed `importGroup()` replaced the stored group state; it now keeps it.
 - Secrets of a prior epoch are erased from memory when they are replaced.
 - The Expo plugin warns about `newArchEnabled: false` on the platform that sets it (it only warned for Android).

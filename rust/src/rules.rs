@@ -46,6 +46,23 @@ impl Drop for CallbackScope {
     }
 }
 
+/// The group replacing a reinitialized one needs a new id: with an empty
+/// id, or the current one, it could never be created or joined, as the
+/// reinitialized group still holds the id (and the reinit's details).
+pub(crate) fn check_reinit_group_id(current: &[u8], new: &[u8]) -> Result<(), MlsError> {
+    if new.is_empty() {
+        return Err(MlsError::invalid_input(
+            "a reinit needs a non-empty group id for the new group",
+        ));
+    }
+    if new == current {
+        return Err(MlsError::invalid_input(
+            "a reinit needs a new group id: the new group can't reuse the current group's id",
+        ));
+    }
+    Ok(())
+}
+
 /// Fails when called from an app callback. The operation that runs the
 /// callback holds its group's lock: calling back in would deadlock.
 pub(crate) fn ensure_not_in_callback() -> Result<(), MlsError> {
@@ -155,6 +172,21 @@ impl MlsRules for AppRules {
         context: &GroupContext,
         mut proposals: ProposalBundle,
     ) -> Result<ProposalBundle, Self::Error> {
+        // Built in, so every client applies it: a reinit to an unusable
+        // group id rejects a received commit; when committing, such a
+        // proposal received earlier is left out.
+        let outgoing = matches!(direction, CommitDirection::Send);
+        proposals.retain(|info: &ProposalInfo<BorrowedProposal<'_>>| {
+            let BorrowedProposal::ReInit(reinit) = &info.proposal else {
+                return Ok(true);
+            };
+            match check_reinit_group_id(context.group_id(), reinit.group_id()) {
+                Ok(()) => Ok(true),
+                Err(_) if outgoing && info.is_by_reference() => Ok(false),
+                Err(e) => Err(e),
+            }
+        })?;
+
         let Some(callbacks) = &self.callbacks else {
             return Ok(proposals);
         };

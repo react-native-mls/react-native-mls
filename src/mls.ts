@@ -796,8 +796,13 @@ export class MlsClient {
   }
 
   /**
-   * Replace the DER root certificates X.509 credentials must chain to.
-   * Groups loaded afterwards use them. Save `exportClientState()` afterwards.
+   * Replace the DER root certificates X.509 credentials must chain to, and
+   * save `exportClientState()` afterwards.
+   *
+   * Only groups loaded afterwards use them. A group that is already loaded
+   * keeps the old ones, and `loadGroup()` returns that same group while any
+   * handle to it is alive: `dispose()` every handle to it, then load it
+   * again.
    */
   setX509TrustAnchors(trustAnchors: BytesLike[]): void {
     const anchors = trustAnchors.map(toArrayBuffer);
