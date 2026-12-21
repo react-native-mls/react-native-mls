@@ -27,8 +27,8 @@ Every operation changes the state, including encrypting and decrypting, because 
 | Operation | Returns |
 | --- | --- |
 | `group.encrypt`, `processMessage`, `commit`, `addMembers`, `removeMembers`, `update`, `mergePendingCommit`, `clearPendingCommit`, every `propose…` | `groupState` |
-| `client.createGroup`, `group.branch`, `joinBranch`, `reinitCommit`, `joinReinit` | `groupState` (of the new group) |
-| `client.joinGroup`, `joinGroupExternal` | `groupState` and `clientState` (joining uses a key package) |
+| `client.createGroup`, `joinGroupExternal`, `group.branch`, `reinitCommit` | `groupState` (of the new group) |
+| `client.joinGroup`, `group.joinBranch`, `joinReinit` | `groupState` and `clientState` (joining from a Welcome uses up a key package) |
 | `client.generateKeyPackage(s)`, `group.reinitKeyPackage` | `clientState` (it holds the key packages' private parts) |
 | `client.setCredential`, `setX509TrustAnchors`, `addExternalPsk`, `removeExternalPsk` | nothing: save `client.exportClientState()` |
 
@@ -47,6 +47,8 @@ The saved bytes contain private keys. Store them in the iOS Keychain or Android 
 ## Freeing native memory
 
 Clients and groups live in native memory and are freed when JavaScript garbage-collects them, which can be much later. `group.dispose()` frees a group handle now (`client.loadGroup(id)` still works afterwards), and `client.dispose()` frees the client.
+
+`client.deleteGroup(id)` forgets a group (and [src/storage.ts](src/storage.ts) has `removeGroup` for its saved copy). Handles to it then throw `GROUP_NOT_FOUND`. A group id can only be used once per client: creating, joining or branching into a group whose id the client already has throws `INVALID_STATE` instead of overwriting it, so delete the old group first.
 
 ## Verifying identities
 
@@ -82,8 +84,7 @@ A client can join a group without being added, from a GroupInfo a member shares,
 const groupInfo = group.groupInfo();
 
 // The new client joins at once, and sends the commit to the group.
-const { group: joined, commit, groupState, clientState } =
-  client.joinGroupExternal(groupInfo);
+const { group: joined, commit, groupState } = client.joinGroupExternal(groupInfo);
 
 // Members process it like any commit: { type: 'commit', external: true, ... }
 group.processMessage(commit);
@@ -115,12 +116,16 @@ group.commit({ customProposals: [{ proposalType: 0xf002, data: '...' }] });
 
 ## Approving proposals and credentials
 
-Callbacks let your app enforce its own rules on every client, such as "only admins can remove members":
+Callbacks let your app enforce its own rules on every client, such as "only admins can remove members". Here the admins are listed in a group context extension (see above):
 
 ```ts
+const ADMINS = 0xf001;
 const callbacks: MlsCallbacks = {
-  approveProposal({ proposal, sender, outgoing, committerIndex }) {
-    return proposal.type !== 'remove' || isAdmin(committerIndex);
+  approveProposal({ proposal, committerIndex, members, groupContextExtensions }) {
+    if (proposal.type !== 'remove') return true;
+    const admins = groupContextExtensions.find((e) => e.type === ADMINS);
+    const committer = members.find((m) => m.index === committerIndex);
+    return !!admins && !!committer && isListed(admins.data, committer.identity);
   },
   validateCredential({ identity, signatureKey, credential }) {
     return directory.keyMatches(identity, signatureKey);
@@ -132,7 +137,7 @@ const restored = MlsClient.restore(state, { callbacks }); // callbacks are not s
 
 - `approveProposal` runs for each proposal in a commit. Rejecting one when receiving rejects the commit: `processMessage` throws `REJECTED`. When committing, rejected proposals received earlier are left out, and rejecting one of the commit's own proposals fails it. **Every member must apply the same rules**, or members disagree on the group's state.
 - `validateCredential` runs for members being added or joining, and members changing their credential, after the library's own checks.
-- Both run synchronously in the middle of a group operation: don't call this library from them. A callback that throws counts as a rejection.
+- Both run synchronously in the middle of a group operation, so they can't call this library: calls from them throw `INVALID_STATE`. `approveProposal` gets the group's `members` and `groupContextExtensions` instead (as they were before the commit). A callback that throws counts as a rejection.
 
 ## Pre-shared keys
 
@@ -189,6 +194,8 @@ const csr = client.createCertificateRequest({
 const certificate = await myCa.issue(csr); // your server
 client.setCredential({ type: 'x509', certificateChain: [certificate /*, intermediates */] });
 ```
+
+**Trust anchors.** `client.setX509TrustAnchors()` applies to groups loaded afterwards. A group that is already loaded keeps the old ones: `dispose()` every handle to it, then load it again.
 
 **Expiry.** The member who creates a commit checks certificates (and key packages) against the current time. Members processing the commit check them against `processMessage(commit, { timeSent })`, ideally the time your server received it; without `timeSent` they don't check expiry, because a device processing a commit days later must not reject what everyone else accepted.
 

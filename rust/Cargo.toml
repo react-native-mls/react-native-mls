@@ -1,6 +1,6 @@
 [package]
 name = "react-native-mls"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "UniFFI bindings over mls-rs (RFC 9420) for the react-native-mls package"
 license = "Apache-2.0"

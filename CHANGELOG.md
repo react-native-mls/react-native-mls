@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.0
+
+Fixes for 0.3.0, found in a review. Update from 0.3.0 if you use any of the features below; the fixes to data handling apply to every app.
+
+### Breaking
+
+- `joinGroupExternal()` no longer returns `clientState`: an external join uses no key package, so the client state doesn't change.
+- `joinBranch()` and `joinReinit()` return `clientState`, like `joinGroup()`: joining from a Welcome uses up a key package, and the saved client state must no longer hold its private keys. Save it.
+- `removeMembersByIdentity()` throws `INVALID_INPUT` for an identity that isn't in the group, instead of skipping it.
+- Numbers passed to the library are checked against their native range (e.g. leaf indexes up to 2^32 - 1) and throw `RangeError` outside it. `exportSecret()` needs a length of at least 1.
+- `client.identity` is the identity of the current credential, as other members see it: for X.509, the certificate's common name instead of the name passed to `create()`.
+
+### Fixes
+
+- **Creating, joining or branching into a group with an id the client already has overwrote the stored group** when it wasn't loaded, e.g. right after a restore. It now throws `INVALID_STATE` before anything is changed (and before a key package is used up): delete the old group first.
+- **Calling the library from inside an `approveProposal` or `validateCredential` callback froze the app** (it deadlocked on the group). It now throws `INVALID_STATE`. `approveProposal` gets the group's `members` and `groupContextExtensions` (as before the commit), so rules like "only admins can remove members" need no calls.
+- **After `client.deleteGroup(id)`, using an old handle wrote the group back** into the client state. Such handles now throw `GROUP_NOT_FOUND`.
+- **The example's `storage.ts` could lose data:** when two saves ran at once on first launch, it created two keys, and what was saved with the first could never be read. It now creates one. If you copied it, update your copy. It also gains `removeGroup()`.
+- A failed `importGroup()` replaced the stored group state; it now keeps it.
+- Secrets of a prior epoch are erased from memory when they are replaced.
+- The Expo plugin warns about `newArchEnabled: false` on the platform that sets it (it only warned for Android).
+
+### Improvements
+
+- `generateKeyPackages(count)` creates the key packages in one native call and serializes the client state once.
+- State blobs are returned without an extra copy, and byte arrays that span a whole buffer are passed without copying.
+- Text is encoded and decoded with the runtime's `TextEncoder` / `TextDecoder` when it has them (keeping a leading byte order mark, as before).
+
 ## 0.3.0
 
 ### Breaking

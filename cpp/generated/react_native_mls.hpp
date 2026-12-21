@@ -84,6 +84,10 @@ protected:
   cpp_uniffi_react_native_mls_fn_method_mlsclient_generate_key_package(
       jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
       size_t count);
+  jsi::Value
+  cpp_uniffi_react_native_mls_fn_method_mlsclient_generate_key_packages(
+      jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+      size_t count);
   jsi::Value cpp_uniffi_react_native_mls_fn_method_mlsclient_group_ids(
       jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
       size_t count);
@@ -300,6 +304,10 @@ protected:
       size_t count);
   jsi::Value
   cpp_uniffi_react_native_mls_checksum_method_mlsclient_generate_key_package(
+      jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+      size_t count);
+  jsi::Value
+  cpp_uniffi_react_native_mls_checksum_method_mlsclient_generate_key_packages(
       jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
       size_t count);
   jsi::Value cpp_uniffi_react_native_mls_checksum_method_mlsclient_group_ids(

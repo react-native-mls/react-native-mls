@@ -279,6 +279,12 @@ interface NativeModuleInterface {
     options: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
   ): Uint8Array;
+  ubrn_uniffi_react_native_mls_fn_method_mlsclient_generate_key_packages(
+    uniffiSelf: bigint,
+    count: number,
+    options: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus
+  ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsclient_group_ids(
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
@@ -411,13 +417,13 @@ interface NativeModuleInterface {
     welcome: Uint8Array,
     ratchetTree: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
-  ): bigint;
+  ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_join_reinit(
     uniffiSelf: bigint,
     welcome: Uint8Array,
     ratchetTree: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus
-  ): bigint;
+  ): Uint8Array;
   ubrn_uniffi_react_native_mls_fn_method_mlsgroup_members(
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus
@@ -516,6 +522,7 @@ interface NativeModuleInterface {
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_export_state(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_external_psk_ids(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_generate_key_package(): number;
+  ubrn_uniffi_react_native_mls_checksum_method_mlsclient_generate_key_packages(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_group_ids(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_identity(): number;
   ubrn_uniffi_react_native_mls_checksum_method_mlsclient_import_group(): number;

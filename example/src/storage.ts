@@ -32,7 +32,20 @@ async function getKey(): Promise<AESEncryptionKey | null> {
   return stored ? AESEncryptionKey.import(stored, 'base64') : null;
 }
 
-async function getOrCreateKey(): Promise<AESEncryptionKey> {
+// The key, once loaded or created. Shared by concurrent saves: if two saves
+// on first run each created a key, the second would replace the first in
+// SecureStore and whatever was sealed with the first could never be read.
+let keyPromise: Promise<AESEncryptionKey> | undefined;
+
+function getOrCreateKey(): Promise<AESEncryptionKey> {
+  keyPromise ??= loadOrCreateKey().catch((e) => {
+    keyPromise = undefined; // try again next time
+    throw e;
+  });
+  return keyPromise;
+}
+
+async function loadOrCreateKey(): Promise<AESEncryptionKey> {
   const existing = await getKey();
   if (existing) return existing;
   const key = await AESEncryptionKey.generate();
@@ -74,6 +87,10 @@ export const saveClient = (clientState: Uint8Array) =>
 export const saveGroup = (groupId: Uint8Array, groupState: Uint8Array) =>
   seal(GROUP + toHex(groupId), groupState);
 
+/** Deletes a saved group, e.g. after `client.deleteGroup(groupId)`. */
+export const removeGroup = (groupId: Uint8Array) =>
+  Storage.removeItem(GROUP + toHex(groupId));
+
 /** Restores the client and all its groups. Call once per app run. */
 export async function loadClient(): Promise<MlsClient | null> {
   const key = await getKey();
@@ -99,4 +116,5 @@ export async function clearStorage(): Promise<void> {
     }
   }
   await SecureStore.deleteItemAsync(KEY_NAME);
+  keyPromise = undefined;
 }

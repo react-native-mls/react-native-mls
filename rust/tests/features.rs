@@ -91,8 +91,11 @@ fn group_and_leaf_extensions() {
     group.merge_pending_commit().unwrap();
     let bob_group = bob.join_group(bundle.welcome.unwrap(), None).unwrap();
 
-    assert_eq!(bob_group.group_context_extensions(), vec![ext(b"v1")]);
-    let members = bob_group.members();
+    assert_eq!(
+        bob_group.group_context_extensions().unwrap(),
+        vec![ext(b"v1")]
+    );
+    let members = bob_group.members().unwrap();
     assert_eq!(members[0].extensions, vec![ext(b"alice-leaf")]);
     assert_eq!(members[1].extensions, vec![ext(b"bob-leaf")]);
 
@@ -106,9 +109,12 @@ fn group_and_leaf_extensions() {
         .unwrap();
     group.merge_pending_commit().unwrap();
     bob_group.process_message(bundle.commit, None).unwrap();
-    assert_eq!(bob_group.group_context_extensions(), vec![ext(b"v2")]);
     assert_eq!(
-        bob_group.members()[0].extensions,
+        bob_group.group_context_extensions().unwrap(),
+        vec![ext(b"v2")]
+    );
+    assert_eq!(
+        bob_group.members().unwrap()[0].extensions,
         vec![ext(b"alice-leaf-2")]
     );
 
@@ -121,7 +127,10 @@ fn group_and_leaf_extensions() {
     let bundle = group.commit().unwrap();
     group.merge_pending_commit().unwrap();
     bob_group.process_message(bundle.commit, None).unwrap();
-    assert_eq!(bob_group.group_context_extensions(), vec![ext(b"v3")]);
+    assert_eq!(
+        bob_group.group_context_extensions().unwrap(),
+        vec![ext(b"v3")]
+    );
 }
 
 #[test]
@@ -175,7 +184,7 @@ fn custom_proposals() {
         .unwrap();
     group.merge_pending_commit().unwrap();
     bob_group.process_message(bundle.commit, None).unwrap();
-    assert_eq!(group.epoch(), bob_group.epoch());
+    assert_eq!(group.epoch().unwrap(), bob_group.epoch().unwrap());
     assert_talk(&group, bob_group);
 }
 
@@ -199,18 +208,18 @@ fn external_join_and_rejoin() {
                 ..
             } => {
                 assert!(external);
-                assert_eq!(committer_index, carol_group.own_index());
+                assert_eq!(committer_index, carol_group.own_index().unwrap());
             }
             other => panic!("expected commit, got {other:?}"),
         }
     }
-    assert_eq!(group.members().len(), 3);
+    assert_eq!(group.members().unwrap().len(), 3);
     assert_talk(&group, &carol_group);
     assert_talk(bob_group, &carol_group);
 
     // Bob loses his state and rejoins as a new client with the same
     // identity, replacing his old leaf.
-    let old_index = bob_group.own_index();
+    let old_index = bob_group.own_index().unwrap();
     let bob2 = client("bob");
     let info = carol_group.group_info(true).unwrap();
     let out = bob2
@@ -225,7 +234,7 @@ fn external_join_and_rejoin() {
     for g in [&group, &carol_group] {
         g.process_message(out.commit.clone(), None).unwrap();
     }
-    assert_eq!(group.members().len(), 3);
+    assert_eq!(group.members().unwrap().len(), 3);
     assert_talk(&group, &out.group);
 
     // Someone else's leaf can't be replaced.
@@ -262,7 +271,7 @@ fn external_psk() {
     alice
         .add_external_psk(b"psk-1".to_vec(), vec![7; 32])
         .unwrap();
-    assert_eq!(alice.external_psk_ids(), vec![b"psk-1".to_vec()]);
+    assert_eq!(alice.external_psk_ids().unwrap(), vec![b"psk-1".to_vec()]);
 
     // Bob doesn't have the key yet: he can't process the commit.
     let bundle = group
@@ -282,7 +291,7 @@ fn external_psk() {
         bob.export_state().unwrap()
     })
     .unwrap();
-    let bob_group = bob.load_group(group.group_id()).unwrap();
+    let bob_group = bob.load_group(group.group_id().unwrap()).unwrap();
     group.merge_pending_commit().unwrap();
     bob_group.process_message(bundle.commit, None).unwrap();
     assert_talk(&group, &bob_group);
@@ -306,8 +315,8 @@ fn external_psk() {
     bob_group.process_message(bundle.commit, None).unwrap();
     assert_talk(&group, &bob_group);
 
-    assert!(alice.remove_external_psk(b"psk-1".to_vec()));
-    assert!(alice.external_psk_ids().is_empty());
+    assert!(alice.remove_external_psk(b"psk-1".to_vec()).unwrap());
+    assert!(alice.external_psk_ids().unwrap().is_empty());
 }
 
 #[test]
@@ -321,7 +330,7 @@ fn resumption_psk() {
     group.merge_pending_commit().unwrap();
     bob_group.process_message(bundle.commit, None).unwrap();
 
-    let earlier = group.epoch() - 1;
+    let earlier = group.epoch().unwrap() - 1;
     let bundle = group
         .commit_with(CommitParams {
             resumption_psk_epochs: vec![earlier],
@@ -337,7 +346,7 @@ fn resumption_psk() {
         ProcessedMessage::Proposal { proposal, .. } => assert_eq!(
             proposal,
             Proposal::ResumptionPsk {
-                group_id: group.group_id(),
+                group_id: group.group_id().unwrap(),
                 epoch: earlier
             }
         ),
@@ -356,13 +365,16 @@ fn branch() {
     let out = group
         .branch(vec![kp(&bob)], Some(b"side-chat".to_vec()))
         .unwrap();
-    assert_eq!(out.group.group_id(), b"side-chat");
-    assert_eq!(out.group.members().len(), 2);
-    let bob_side = bob_group.join_branch(out.welcome.unwrap(), None).unwrap();
+    assert_eq!(out.group.group_id().unwrap(), b"side-chat");
+    assert_eq!(out.group.members().unwrap().len(), 2);
+    let bob_side = bob_group
+        .join_branch(out.welcome.unwrap(), None)
+        .unwrap()
+        .group;
     assert_talk(&out.group, &bob_side);
 
     // Carol can't join with Bob's Welcome.
-    assert_eq!(carol.group_ids().len(), 1);
+    assert_eq!(carol.group_ids().unwrap().len(), 1);
     // The original group keeps working.
     assert_talk(&group, bob_group);
 
@@ -398,7 +410,7 @@ fn reinit_flow(new_suite: u16) {
         other => panic!("expected commit, got {other:?}"),
     };
     assert_eq!(reinit.group_id, b"group-v2");
-    assert_eq!(bob_group.pending_reinit(), Some(reinit));
+    assert_eq!(bob_group.pending_reinit().unwrap(), Some(reinit));
     // The old group can't be used any more.
     assert!(group.encrypt(b"x".to_vec(), None).is_err());
 
@@ -416,13 +428,16 @@ fn reinit_flow(new_suite: u16) {
         state
     })
     .unwrap();
-    let bob_group = bob.load_group(group.group_id()).unwrap();
+    let bob_group = bob.load_group(group.group_id().unwrap()).unwrap();
 
     let out = group.reinit_commit(vec![bob_kp.key_package]).unwrap();
-    assert_eq!(out.group.cipher_suite(), new_suite);
-    let bob_new = bob_group.join_reinit(out.welcome.unwrap(), None).unwrap();
-    assert_eq!(bob_new.group_id(), b"group-v2");
-    assert_eq!(bob_new.cipher_suite(), new_suite);
+    assert_eq!(out.group.cipher_suite().unwrap(), new_suite);
+    let bob_new = bob_group
+        .join_reinit(out.welcome.unwrap(), None)
+        .unwrap()
+        .group;
+    assert_eq!(bob_new.group_id().unwrap(), b"group-v2");
+    assert_eq!(bob_new.cipher_suite().unwrap(), new_suite);
     assert_talk(&out.group, &bob_new);
 }
 
@@ -455,7 +470,7 @@ fn reinit_by_proposal() {
     let bundle = group.commit().unwrap();
     assert!(group.merge_pending_commit().unwrap().reinit.is_some());
     bob_group.process_message(bundle.commit, None).unwrap();
-    assert_eq!(bob_group.pending_reinit().unwrap().cipher_suite, 3);
+    assert_eq!(bob_group.pending_reinit().unwrap().unwrap().cipher_suite, 3);
 }
 
 /// Callbacks that record what they're asked and reject on request.
@@ -544,7 +559,7 @@ fn approve_proposal_sees_and_rejects() {
     let bundle = bob_group.commit().unwrap();
     bob_group.merge_pending_commit().unwrap();
     group.process_message(bundle.commit, None).unwrap();
-    assert_eq!(group.epoch(), bob_group.epoch());
+    assert_eq!(group.epoch().unwrap(), bob_group.epoch().unwrap());
 
     // Bob's own rejected proposal fails his commit.
     assert!(matches!(
@@ -707,11 +722,14 @@ fn x509_credentials() {
     let rules = Arc::new(Recorder::default());
     let alice = x509_client(&ca, "alice", Some(rules.clone() as Arc<dyn MlsCallbacks>));
     let bob = x509_client(&ca, "bob", None);
-    assert!(matches!(alice.credential(), Credential::X509 { .. }));
+    assert!(matches!(
+        alice.credential().unwrap(),
+        Credential::X509 { .. }
+    ));
 
     let (group, joined) = group_of(&alice, &[&bob]);
     let bob_group = &joined[0];
-    let members = bob_group.members();
+    let members = bob_group.members().unwrap();
     assert_eq!(members[0].identity, b"alice@example.com");
     assert_eq!(members[1].identity, b"bob@example.com");
     assert!(matches!(members[1].credential, Credential::X509 { .. }));
@@ -725,7 +743,7 @@ fn x509_credentials() {
 
     // The credential and trust anchors survive a restore.
     let restored = MlsClient::restore(alice.export_state().unwrap()).unwrap();
-    assert_eq!(restored.credential(), alice.credential());
+    assert_eq!(restored.credential().unwrap(), alice.credential().unwrap());
 
     // A member whose certificate comes from another CA is rejected.
     let other_ca = Ca::new("other");
@@ -751,7 +769,7 @@ fn x509_requires_trust_anchors_and_matching_key() {
     group.add_members(vec![kp(&bob)]).unwrap();
 
     // A certificate for another key is refused.
-    let Credential::X509 { certificate_chain } = bob.credential() else {
+    let Credential::X509 { certificate_chain } = bob.credential().unwrap() else {
         panic!("expected X.509")
     };
     assert!(alice
@@ -807,7 +825,7 @@ fn update_credential_in_existing_group() {
     group.merge_pending_commit().unwrap();
     bob_group.process_message(bundle.commit, None).unwrap();
     assert!(matches!(
-        bob_group.members()[0].credential,
+        bob_group.members().unwrap()[0].credential,
         Credential::X509 { .. }
     ));
     assert_talk(&group, bob_group);
@@ -858,4 +876,17 @@ fn expiry_is_checked_against_the_given_time() {
     std::thread::sleep(std::time::Duration::from_secs(2));
     group.merge_pending_commit().unwrap();
     assert!(group.add_members(vec![expired]).is_err());
+}
+
+#[test]
+fn client_identity_follows_the_credential() {
+    let ca = Ca::new("identity");
+    let alice = x509_client(&ca, "alice", None);
+    assert_eq!(alice.identity().unwrap(), b"alice@example.com");
+    alice
+        .set_credential(Credential::Basic {
+            identity: b"alice-basic".to_vec(),
+        })
+        .unwrap();
+    assert_eq!(alice.identity().unwrap(), b"alice-basic");
 }

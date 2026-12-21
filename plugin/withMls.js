@@ -56,17 +56,17 @@ function withMls(config, props) {
   const minSdk = Math.max(MIN_ANDROID_SDK, requestedSdk || 0);
   const iosTarget = maxVersion(requestedIos, MIN_IOS_VERSION);
 
-  const newArch = [
-    config.newArchEnabled,
-    config.android?.newArchEnabled,
-    config.ios?.newArchEnabled,
-  ];
-  if (newArch.includes(false)) {
-    WarningAggregator.addWarningForPlatform(
-      'android',
-      'react-native-mls',
-      'react-native-mls is a Turbo Module and requires the New Architecture. Remove `newArchEnabled: false` from your app config.'
-    );
+  // Warn on each platform that turns the New Architecture off, either for
+  // itself or for the whole app.
+  for (const platform of ['android', 'ios']) {
+    const setting = config[platform]?.newArchEnabled ?? config.newArchEnabled;
+    if (setting === false) {
+      WarningAggregator.addWarningForPlatform(
+        platform,
+        'react-native-mls',
+        'react-native-mls is a Turbo Module and requires the New Architecture. Remove `newArchEnabled: false` from your app config.'
+      );
+    }
   }
 
   config = withGradleProperties(config, (cfg) => {
