@@ -26,6 +26,14 @@ Add the plugin to `app.json` / `app.config.js`:
 }
 ```
 
+> **Note:** With the Expo Tools extension, VS Code may show this warning in `app.json`:
+>
+> `Warning: Package "@react-native-mls/react-native-mls" does not contain a valid config plugin. Module must export a function from file: /Users/jungwook/howwasread-mobile/node_modules/@react-native-mls/react-native-mls/lib/module/index.js
+Learn more: https://docs.expo.dev/guides/config-plugins/#creating-a-plugin`
+>
+> You can ignore it if `npx expo config --type prebuild` runs without errors. The extension (as of 1.6.3) looks for the plugin in the wrong folder. Expo itself finds it, so your builds are not affected.
+
+
 ### Bare React Native
 
 ```bash
